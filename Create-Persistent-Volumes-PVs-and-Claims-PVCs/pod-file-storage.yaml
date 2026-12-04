@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-file-storage
+  labels:
+    app: file-storage-demo
+spec:
+  containers:
+  - name: app-container
+    image: nginx:1.21
+    ports:
+    - containerPort: 80
+    volumeMounts:
+    - name: file-storage
+      mountPath: /usr/share/nginx/html
+    command: ["/bin/sh"]
+    args: ["-c", "echo 'Hello from Persistent File Storage!' > /usr/share/nginx/html/index.html && nginx -g 'daemon off;'"]
+  volumes:
+  - name: file-storage
+    persistentVolumeClaim:
+      claimName: pvc-file
+  restartPolicy: Always
