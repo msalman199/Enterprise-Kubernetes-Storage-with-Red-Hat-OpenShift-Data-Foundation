@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-block-pod
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: block-storage
+      mountPath: /data
+  volumes:
+  - name: block-storage
+    persistentVolumeClaim:
+      claimName: test-block-storage

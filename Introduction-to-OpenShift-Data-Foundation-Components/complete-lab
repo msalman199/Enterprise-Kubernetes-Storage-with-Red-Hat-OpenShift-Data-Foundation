@@ -1,0 +1,370 @@
+Lab 1: Introduction to OpenShift Data Foundation Components
+Lab Objectives
+By the end of this lab, students will be able to:
+
+Understand the core architecture and components of OpenShift Data Foundation (ODF)
+Identify and explain the role of Ceph storage cluster in ODF
+Understand how Rook orchestrates Ceph in Kubernetes environments
+Explore KubeVirt integration for virtualized workloads
+Differentiate between various storage types provided by ODF
+Navigate and inspect ODF components using command-line tools
+Analyze storage configurations and cluster health
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes concepts (pods, services, persistent volumes)
+Familiarity with Linux command-line operations
+Knowledge of container orchestration principles
+Understanding of storage concepts (block, file, object storage)
+Basic experience with YAML configuration files
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with OpenShift and OpenShift Data Foundation already installed. Simply click Start Lab to access your environment - no need to build your own VM or install software.
+
+Your lab environment includes:
+
+OpenShift cluster with ODF installed
+Command-line tools (oc, kubectl, ceph)
+Web console access
+Sample applications and storage configurations
+Task 1: Study the Architecture of OpenShift Data Foundation
+Subtask 1.1: Understanding ODF Architecture Overview
+OpenShift Data Foundation provides a comprehensive storage solution built on open-source technologies. Let's explore its architecture.
+
+Access your lab environment by clicking the provided terminal icon
+
+Verify OpenShift cluster access:
+
+oc whoami
+oc get nodes
+Check ODF installation status:
+oc get csv -n openshift-storage
+oc get pods -n openshift-storage
+View ODF operator information:
+oc describe csv -n openshift-storage | grep -A 5 "Name:"
+Subtask 1.2: Exploring ODF Namespace and Resources
+List all ODF-related namespaces:
+oc get namespaces | grep -E "(storage|ceph)"
+Examine the main ODF namespace:
+oc get all -n openshift-storage
+View storage cluster configuration:
+oc get storagecluster -n openshift-storage -o yaml
+Subtask 1.3: Understanding Storage Architecture Layers
+Create a diagram understanding script:
+cat > odf_architecture.sh << 'EOF'
+#!/bin/bash
+echo "=== OpenShift Data Foundation Architecture ==="
+echo ""
+echo "Application Layer:"
+echo "├── Persistent Volume Claims (PVCs)"
+echo "├── Storage Classes"
+echo "└── Applications"
+echo ""
+echo "Kubernetes Storage Layer:"
+echo "├── Container Storage Interface (CSI)"
+echo "├── Persistent Volumes (PVs)"
+echo "└── Storage Classes"
+echo ""
+echo "ODF Orchestration Layer:"
+echo "├── Rook Operator"
+echo "├── Ceph Operator"
+echo "└── NooBaa Operator"
+echo ""
+echo "Storage Backend Layer:"
+echo "├── Ceph Cluster (Block & File)"
+echo "├── NooBaa (Object Storage)"
+echo "└── Local Storage Operator"
+echo ""
+echo "Infrastructure Layer:"
+echo "├── OpenShift Nodes"
+echo "├── Local Disks/Storage"
+echo "└── Network"
+EOF
+
+chmod +x odf_architecture.sh
+./odf_architecture.sh
+Task 2: Explore Components like Ceph, Rook, and KubeVirt
+Subtask 2.1: Deep Dive into Ceph Storage Cluster
+Ceph is the core distributed storage system that provides block, file, and object storage capabilities.
+
+Check Ceph cluster health:
+oc rsh -n openshift-storage deployment/rook-ceph-tools
+ceph status
+ceph health detail
+exit
+Explore Ceph components:
+oc get pods -n openshift-storage | grep ceph
+View Ceph configuration:
+oc get cephcluster -n openshift-storage -o yaml
+Check Ceph storage pools:
+oc rsh -n openshift-storage deployment/rook-ceph-tools
+ceph osd pool ls
+ceph df
+exit
+Subtask 2.2: Understanding Rook Orchestration
+Rook is the Kubernetes operator that manages Ceph clusters in cloud-native environments.
+
+Examine Rook operator:
+oc get deployment rook-ceph-operator -n openshift-storage
+oc describe deployment rook-ceph-operator -n openshift-storage
+View Rook Custom Resource Definitions (CRDs):
+oc get crd | grep ceph
+oc get crd | grep rook
+Inspect Rook-managed resources:
+oc get cephblockpool -n openshift-storage
+oc get cephfilesystem -n openshift-storage
+oc get cephobjectstore -n openshift-storage
+Check Rook configuration:
+oc get configmap rook-ceph-config -n openshift-storage -o yaml
+Subtask 2.3: Exploring KubeVirt Integration
+KubeVirt enables running virtual machines alongside containers in OpenShift.
+
+Check if KubeVirt is installed:
+oc get csv | grep kubevirt
+oc get pods -n openshift-cnv 2>/dev/null || echo "KubeVirt not installed in this environment"
+Understand KubeVirt storage integration:
+cat > kubevirt_storage_info.sh << 'EOF'
+#!/bin/bash
+echo "=== KubeVirt Storage Integration with ODF ==="
+echo ""
+echo "KubeVirt uses ODF for:"
+echo "├── VM Disk Storage (RWO - ReadWriteOnce)"
+echo "├── VM Live Migration (RWX - ReadWriteMany)"
+echo "├── VM Templates and Images"
+echo "└── Persistent VM Data"
+echo ""
+echo "Storage Classes for VMs:"
+oc get storageclass | grep -E "(rbd|cephfs)" || echo "No ODF storage classes found"
+EOF
+
+chmod +x kubevirt_storage_info.sh
+./kubevirt_storage_info.sh
+View storage classes suitable for VMs:
+oc get storageclass -o custom-columns=NAME:.metadata.name,PROVISIONER:.provisioner,RECLAIM:.reclaimPolicy
+Task 3: Understand the Different Storage Types
+Subtask 3.1: Block Storage (RBD - RADOS Block Device)
+Block storage provides raw block-level storage that can be mounted as volumes.
+
+Examine block storage configuration:
+oc get cephblockpool -n openshift-storage -o yaml
+View RBD storage class:
+oc get storageclass | grep rbd
+oc describe storageclass ocs-storagecluster-ceph-rbd
+Create a test block storage PVC:
+cat > test-block-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: test-block-storage
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: ocs-storagecluster-ceph-rbd
+EOF
+
+oc apply -f test-block-pvc.yaml
+oc get pvc test-block-storage
+Subtask 3.2: File Storage (CephFS - Ceph File System)
+File storage provides POSIX-compliant shared file system access.
+
+Examine file system configuration:
+oc get cephfilesystem -n openshift-storage -o yaml
+View CephFS storage class:
+oc get storageclass | grep cephfs
+oc describe storageclass ocs-storagecluster-cephfs
+Create a test file storage PVC:
+cat > test-file-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: test-file-storage
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: ocs-storagecluster-cephfs
+EOF
+
+oc apply -f test-file-pvc.yaml
+oc get pvc test-file-storage
+Subtask 3.3: Object Storage (NooBaa/RGW)
+Object storage provides S3-compatible API for applications.
+
+Examine NooBaa configuration:
+oc get noobaa -n openshift-storage
+oc describe noobaa -n openshift-storage
+View object storage endpoints:
+oc get route -n openshift-storage | grep noobaa
+Check object bucket claims:
+oc get objectbucketclaim -A
+Create a test object bucket claim:
+cat > test-object-bucket.yaml << 'EOF'
+apiVersion: objectbucket.io/v1alpha1
+kind: ObjectBucketClaim
+metadata:
+  name: test-bucket
+  namespace: default
+spec:
+  generateBucketName: test-bucket
+  storageClassName: openshift-storage.noobaa.io
+EOF
+
+oc apply -f test-object-bucket.yaml
+oc get objectbucketclaim test-bucket
+Subtask 3.4: Storage Performance and Characteristics
+Create a storage comparison script:
+cat > storage_comparison.sh << 'EOF'
+#!/bin/bash
+echo "=== ODF Storage Types Comparison ==="
+echo ""
+echo "Block Storage (RBD):"
+echo "├── Access Mode: ReadWriteOnce (RWO)"
+echo "├── Use Case: Databases, file systems"
+echo "├── Performance: High IOPS, low latency"
+echo "└── Protocol: iSCSI/RBD"
+echo ""
+echo "File Storage (CephFS):"
+echo "├── Access Mode: ReadWriteMany (RWX)"
+echo "├── Use Case: Shared storage, content management"
+echo "├── Performance: Good throughput"
+echo "└── Protocol: POSIX-compliant NFS-like"
+echo ""
+echo "Object Storage (NooBaa):"
+echo "├── Access Mode: S3 API"
+echo "├── Use Case: Backup, archival, web applications"
+echo "├── Performance: High throughput"
+echo "└── Protocol: HTTP/HTTPS REST API"
+EOF
+
+chmod +x storage_comparison.sh
+./storage_comparison.sh
+View current storage utilization:
+oc rsh -n openshift-storage deployment/rook-ceph-tools
+ceph df
+ceph osd df
+exit
+Task 4: Hands-On Storage Testing and Validation
+Subtask 4.1: Testing Block Storage Performance
+Create a test pod with block storage:
+cat > test-block-pod.yaml << 'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-block-pod
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: block-storage
+      mountPath: /data
+  volumes:
+  - name: block-storage
+    persistentVolumeClaim:
+      claimName: test-block-storage
+EOF
+
+oc apply -f test-block-pod.yaml
+oc wait --for=condition=Ready pod/test-block-pod --timeout=60s
+Test block storage functionality:
+oc exec test-block-pod -- df -h /data
+oc exec test-block-pod -- dd if=/dev/zero of=/data/testfile bs=1M count=10
+oc exec test-block-pod -- ls -lh /data/
+Subtask 4.2: Testing File Storage Sharing
+Create multiple pods sharing file storage:
+cat > test-file-pods.yaml << 'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-file-pod-1
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: shared-storage
+      mountPath: /shared
+  volumes:
+  - name: shared-storage
+    persistentVolumeClaim:
+      claimName: test-file-storage
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-file-pod-2
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: shared-storage
+      mountPath: /shared
+  volumes:
+  - name: shared-storage
+    persistentVolumeClaim:
+      claimName: test-file-storage
+EOF
+
+oc apply -f test-file-pods.yaml
+oc wait --for=condition=Ready pod/test-file-pod-1 --timeout=60s
+oc wait --for=condition=Ready pod/test-file-pod-2 --timeout=60s
+Test file sharing between pods:
+oc exec test-file-pod-1 -- echo "Hello from Pod 1" > /shared/message.txt
+oc exec test-file-pod-2 -- cat /shared/message.txt
+oc exec test-file-pod-2 -- echo "Reply from Pod 2" >> /shared/message.txt
+oc exec test-file-pod-1 -- cat /shared/message.txt
+Subtask 4.3: Monitoring and Troubleshooting
+Check storage cluster health:
+oc get storagecluster -n openshift-storage
+oc describe storagecluster -n openshift-storage
+Monitor storage usage:
+oc get pv | grep -E "(rbd|cephfs)"
+oc get pvc -A
+View storage-related events:
+oc get events -n openshift-storage --sort-by='.lastTimestamp'
+Cleanup
+Clean up the test resources created during this lab:
+
+oc delete pod test-block-pod test-file-pod-1 test-file-pod-2
+oc delete pvc test-block-storage test-file-storage
+oc delete objectbucketclaim test-bucket
+rm -f test-*.yaml odf_architecture.sh storage_comparison.sh kubevirt_storage_info.sh
+Troubleshooting Tips
+Common Issues and Solutions
+PVC stuck in Pending state:
+
+Check if storage class exists: oc get storageclass
+Verify ODF cluster health: oc get storagecluster -n openshift-storage
+Pods cannot mount volumes:
+
+Check node labels: oc get nodes --show-labels | grep storage
+Verify CSI drivers: oc get pods -n openshift-storage | grep csi
+Storage performance issues:
+
+Check Ceph cluster status: oc rsh -n openshift-storage deployment/rook-ceph-tools ceph status
+Monitor OSD utilization: oc rsh -n openshift-storage deployment/rook-ceph-tools ceph osd df
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Explored OpenShift Data Foundation architecture and understood how its components work together to provide enterprise storage
+Investigated Ceph storage cluster and learned how it provides the foundation for block, file, and object storage
+Examined Rook orchestration and discovered how it manages Ceph in Kubernetes environments
+Understood KubeVirt integration and how it leverages ODF for virtual machine storage
+Differentiated storage types and learned when to use block, file, or object storage
+Performed hands-on testing of different storage types and validated their functionality
+This knowledge is crucial for managing enterprise storage in OpenShift environments and prepares you for advanced ODF administration tasks. Understanding these components and their interactions will help you design, deploy, and troubleshoot storage solutions that meet your organization's requirements for performance, scalability, and reliability.
+
+The skills gained in this lab form the foundation for the Enterprise Kubernetes Storage with Red Hat OpenShift Data Foundation certification and real-world storage management scenarios.

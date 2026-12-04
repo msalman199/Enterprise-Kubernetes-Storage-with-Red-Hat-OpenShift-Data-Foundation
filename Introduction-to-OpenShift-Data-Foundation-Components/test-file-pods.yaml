@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-file-pod-1
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: shared-storage
+      mountPath: /shared
+  volumes:
+  - name: shared-storage
+    persistentVolumeClaim:
+      claimName: test-file-storage
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-file-pod-2
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: shared-storage
+      mountPath: /shared
+  volumes:
+  - name: shared-storage
+    persistentVolumeClaim:
+      claimName: test-file-storage

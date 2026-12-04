@@ -1,0 +1,11 @@
+#!/bin/bash
+echo "=== KubeVirt Storage Integration with ODF ==="
+echo ""
+echo "KubeVirt uses ODF for:"
+echo "├── VM Disk Storage (RWO - ReadWriteOnce)"
+echo "├── VM Live Migration (RWX - ReadWriteMany)"
+echo "├── VM Templates and Images"
+echo "└── Persistent VM Data"
+echo ""
+echo "Storage Classes for VMs:"
+oc get storageclass | grep -E "(rbd|cephfs)" || echo "No ODF storage classes found"
