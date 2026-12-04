@@ -1,0 +1,254 @@
+Lab 2: Deploy OpenShift Data Foundation Operator
+Objectives
+By the end of this lab, you will be able to:
+
+• Deploy the OpenShift Data Foundation (ODF) Operator using the Operator Lifecycle Manager (OLM) • Subscribe to the ODF operator through the OpenShift web console and CLI • Deploy and configure required Custom Resource Definitions (CRDs) • Monitor the deployment status and health of the ODF operator • Verify successful operator installation and readiness • Understand the role of OLM in managing operator lifecycles
+
+Prerequisites
+Before starting this lab, you should have:
+
+• Basic understanding of Kubernetes concepts (pods, services, deployments) • Familiarity with OpenShift Container Platform fundamentals • Knowledge of YAML syntax and structure • Understanding of Custom Resources and Custom Resource Definitions • Access to OpenShift cluster with cluster-admin privileges • Basic command-line interface experience
+
+Required Knowledge Areas
+• Operators: Understanding of the Operator pattern in Kubernetes • Storage Concepts: Basic knowledge of persistent storage in containerized environments • OpenShift CLI: Familiarity with oc command-line tool • Web Console Navigation: Ability to navigate OpenShift web interface
+
+Lab Environment Setup
+Ready-to-Use Cloud Machines
+Al Nafi provides pre-configured Linux-based cloud machines for this lab. Simply click Start Lab to access your environment. No need to build your own virtual machine or configure local tools.
+
+Your lab environment includes: • OpenShift Container Platform cluster (version 4.12 or later) • Pre-configured oc CLI tool • Web browser access to OpenShift console • Sufficient cluster resources for ODF deployment
+
+Task 1: Subscribe to the OpenShift Data Foundation Operator
+Subtask 1.1: Access the OpenShift Web Console
+Open your web browser and navigate to the OpenShift console URL provided in your lab environment
+
+Log in using the credentials provided:
+
+Username: admin
+Password: [provided in lab environment]
+Verify cluster access by checking the cluster status in the top navigation bar
+
+Subtask 1.2: Navigate to OperatorHub
+Click on Operators in the left navigation menu
+
+Select OperatorHub from the dropdown menu
+
+Search for OpenShift Data Foundation in the search bar
+
+Locate the operator - look for the official Red Hat OpenShift Data Foundation operator with the Red Hat logo
+
+Subtask 1.3: Install the Operator via Web Console
+Click on the OpenShift Data Foundation operator tile
+
+Review the operator information including: • Description and capabilities • Supported OpenShift versions • Required permissions
+
+Click Install to proceed with the installation
+
+Configure installation settings: • Installation Mode: Select "All namespaces on the cluster" • Installed Namespace: Choose "openshift-storage" (will be created automatically) • Update Channel: Select "stable-4.12" or latest stable channel • Approval Strategy: Choose "Automatic"
+
+Click Install to confirm the installation
+
+Subtask 1.4: Alternative CLI Installation Method
+For advanced users, you can also install using the CLI:
+
+Open a terminal in your lab environment
+
+Create the namespace for OpenShift Data Foundation:
+
+oc create namespace openshift-storage
+Create the OperatorGroup:
+
+cat << EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: openshift-storage-operatorgroup
+  namespace: openshift-storage
+spec:
+  targetNamespaces:
+  - openshift-storage
+EOF
+Create the Subscription:
+
+cat << EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: odf-operator
+  namespace: openshift-storage
+spec:
+  channel: stable-4.12
+  installPlanApproval: Automatic
+  name: odf-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+EOF
+Task 2: Deploy Required Custom Resources (CRDs)
+Subtask 2.1: Verify Operator Installation
+Check operator status using the CLI:
+
+oc get csv -n openshift-storage
+Verify the ClusterServiceVersion shows "Succeeded" phase:
+
+oc get csv -n openshift-storage -o jsonpath='{.items[0].status.phase}'
+List installed CRDs related to ODF:
+
+oc get crd | grep -E "(odf|ocs|rook|ceph)"
+Subtask 2.2: Examine Available Custom Resources
+List all CRDs installed by the ODF operator:
+
+oc get crd -l operators.coreos.com/odf-operator.openshift-storage
+Check specific important CRDs:
+
+# Storage System CRD
+oc get crd storagesystems.odf.openshift.io
+
+# Storage Cluster CRD
+oc get crd storageclusters.ocs.openshift.io
+
+# Ceph Cluster CRD
+oc get crd cephclusters.ceph.rook.io
+Subtask 2.3: Verify Operator Pods
+Check operator pods in the openshift-storage namespace:
+
+oc get pods -n openshift-storage
+Verify pod status - all pods should be in "Running" state:
+
+oc get pods -n openshift-storage --field-selector=status.phase=Running
+Check operator logs if needed for troubleshooting:
+
+oc logs -n openshift-storage deployment/odf-operator-controller-manager
+Subtask 2.4: Prepare for Storage System Creation
+Check available storage classes in your cluster:
+
+oc get storageclass
+Verify worker nodes have sufficient resources:
+
+oc get nodes -l node-role.kubernetes.io/worker
+Check node storage capacity:
+
+oc describe nodes -l node-role.kubernetes.io/worker | grep -A 5 "Capacity:"
+Task 3: Monitor the Status of the Operator
+Subtask 3.1: Monitor Installation Progress via Web Console
+Navigate to Operators > Installed Operators in the web console
+
+Select the openshift-storage project from the project dropdown
+
+Locate OpenShift Data Foundation in the operator list
+
+Check the Status column - it should show "Succeeded"
+
+Click on the operator name to view detailed information
+
+Subtask 3.2: Monitor Using CLI Commands
+Watch the operator installation in real-time:
+
+watch oc get csv -n openshift-storage
+Monitor operator events:
+
+oc get events -n openshift-storage --sort-by='.lastTimestamp'
+Check operator deployment status:
+
+oc get deployment -n openshift-storage
+Verify all deployments are ready:
+
+oc get deployment -n openshift-storage -o wide
+Subtask 3.3: Validate Operator Health
+Check operator pod logs for any errors:
+
+oc logs -n openshift-storage -l app.kubernetes.io/name=odf-operator --tail=50
+Verify operator metrics (if available):
+
+oc get servicemonitor -n openshift-storage
+Check operator conditions:
+
+oc get csv -n openshift-storage -o jsonpath='{.items[0].status.conditions}' | jq
+Subtask 3.4: Create Monitoring Dashboard
+Access the monitoring section in the OpenShift web console
+
+Navigate to Observe > Dashboards
+
+Search for ODF-related dashboards (these will be available after full ODF deployment)
+
+Create a simple monitoring script:
+
+cat << 'EOF' > monitor-odf.sh
+#!/bin/bash
+echo "=== ODF Operator Status ==="
+oc get csv -n openshift-storage
+echo ""
+echo "=== ODF Pods Status ==="
+oc get pods -n openshift-storage
+echo ""
+echo "=== Available CRDs ==="
+oc get crd | grep -E "(odf|ocs|rook|ceph)" | wc -l
+echo "Total ODF-related CRDs installed"
+EOF
+
+chmod +x monitor-odf.sh
+./monitor-odf.sh
+Troubleshooting Common Issues
+Issue 1: Operator Installation Fails
+Symptoms: CSV shows "Failed" status or installation hangs
+
+Solutions:
+
+Check cluster resources:
+
+oc describe nodes | grep -A 5 "Allocated resources"
+Verify subscription configuration:
+
+oc get subscription -n openshift-storage -o yaml
+Check install plan:
+
+oc get installplan -n openshift-storage
+Issue 2: Missing CRDs
+Symptoms: Expected CRDs are not created
+
+Solutions:
+
+Wait for operator to fully deploy:
+
+oc wait --for=condition=Ready pod -l app.kubernetes.io/name=odf-operator -n openshift-storage --timeout=300s
+Check operator logs:
+
+oc logs -n openshift-storage deployment/odf-operator-controller-manager -f
+Issue 3: Pods Not Starting
+Symptoms: Operator pods remain in Pending or CrashLoopBackOff state
+
+Solutions:
+
+Check pod events:
+
+oc describe pod -n openshift-storage [pod-name]
+Verify node selectors and taints:
+
+oc get nodes --show-labels
+Verification Steps
+Final Verification Checklist
+Confirm operator is installed and running:
+
+oc get csv -n openshift-storage | grep -i succeeded
+Verify all expected CRDs are present:
+
+oc get crd | grep -E "(storagesystem|storagecluster|cephcluster)" | wc -l
+Check operator pod health:
+
+oc get pods -n openshift-storage --field-selector=status.phase=Running
+Validate operator capabilities:
+
+oc get csv -n openshift-storage -o jsonpath='{.items[0].spec.customresourcedefinitions.owned[*].name}'
+Conclusion
+In this lab, you have successfully:
+
+• Deployed the OpenShift Data Foundation Operator using both web console and CLI methods • Subscribed to the operator through the Operator Lifecycle Manager with proper configuration • Verified the installation of all required Custom Resource Definitions (CRDs) • Monitored the operator status using multiple methods and tools • Learned troubleshooting techniques for common operator deployment issues
+
+Why This Matters
+The OpenShift Data Foundation Operator is the foundation for deploying enterprise-grade storage solutions in OpenShift environments. By mastering operator deployment and monitoring, you have gained essential skills for:
+
+• Managing complex storage infrastructure in containerized environments • Understanding operator lifecycle management patterns • Implementing monitoring and observability for critical infrastructure components • Preparing for advanced ODF configurations including storage clusters and data services
+
+Next Steps
+With the ODF Operator successfully deployed, you are now ready to: • Create and configure Storage Systems • Deploy Ceph storage clusters • Configure persistent storage for applications • Implement data protection and disaster recovery solutions
+
+This foundational knowledge prepares you for the Enterprise Kubernetes Storage with Red Hat OpenShift Data Foundation certification and real-world storage management scenarios.
