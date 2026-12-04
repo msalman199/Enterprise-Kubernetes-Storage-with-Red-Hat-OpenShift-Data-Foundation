@@ -1,0 +1,3 @@
+Hello from OpenShift Data Foundation Object Storage!
+This is a test of Ceph object storage capabilities.
+Timestamp: Fri Dec  4 04:21:28 UTC 2026

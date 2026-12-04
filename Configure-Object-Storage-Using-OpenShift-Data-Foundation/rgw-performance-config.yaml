@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rook-config-override
+  namespace: openshift-storage
+data:
+  config: |
+    [client.rgw]
+    rgw_thread_pool_size = 512
+    rgw_num_rados_handles = 8
+    rgw_cache_enabled = true
+    rgw_cache_lru_size = 10000

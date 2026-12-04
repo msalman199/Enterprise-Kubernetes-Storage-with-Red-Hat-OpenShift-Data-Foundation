@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3-test-app
+  namespace: object-storage-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: s3-test-app
+  template:
+    metadata:
+      labels:
+        app: s3-test-app
+    spec:
+      containers:
+      - name: s3-client
+        image: amazon/aws-cli:latest
+        command: ["/bin/sh"]
+        args: ["-c", "while true; do sleep 30; done"]
+        env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: test-bucket-claim
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: test-bucket-claim
+              key: AWS_SECRET_ACCESS_KEY
+        - name: BUCKET_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: test-bucket-claim
+              key: BUCKET_NAME
+        - name: S3_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: test-bucket-claim
+              key: BUCKET_HOST
