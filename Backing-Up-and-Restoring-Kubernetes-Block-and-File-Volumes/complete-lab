@@ -1,0 +1,561 @@
+Lab 7: Backing Up and Restoring Kubernetes Block and File Volumes
+Lab Objectives
+By the end of this lab, students will be able to:
+
+• Configure backup solutions for persistent volumes in Kubernetes using open-source tools • Implement automated backup strategies for both block and file storage volumes • Perform complete restore operations from backup data • Understand the importance of data protection in containerized environments • Troubleshoot common backup and restore scenarios • Validate backup integrity and restore functionality
+
+Prerequisites
+Before starting this lab, students should have:
+
+• Basic understanding of Kubernetes concepts (pods, services, persistent volumes) • Familiarity with Linux command line operations • Knowledge of YAML configuration files • Understanding of storage concepts (block vs file storage) • Experience with kubectl command-line tool • Basic knowledge of container orchestration principles
+
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with all necessary tools installed. Simply click Start Lab to access your environment - no need to build your own VM or install additional software.
+
+Your lab environment includes: • Kubernetes cluster (v1.28+) • kubectl CLI tool • Velero backup tool • MinIO object storage • Sample applications with persistent storage
+
+Task 1: Configure Backups for Persistent Volumes
+Subtask 1.1: Install and Configure Velero Backup Tool
+Velero is an open-source tool for backing up and restoring Kubernetes cluster resources and persistent volumes.
+
+Step 1: Download and Install Velero CLI
+
+# Download Velero CLI
+wget https://github.com/vmware-tanzu/velero/releases/download/v1.12.1/velero-v1.12.1-linux-amd64.tar.gz
+
+# Extract the archive
+tar -xzf velero-v1.12.1-linux-amd64.tar.gz
+
+# Move velero binary to PATH
+sudo mv velero-v1.12.1-linux-amd64/velero /usr/local/bin/
+
+# Verify installation
+velero version --client-only
+Step 2: Set Up MinIO Object Storage for Backups
+
+# Create MinIO namespace
+kubectl create namespace minio
+
+# Deploy MinIO server
+cat <<EOF | kubectl apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: minio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio
+  template:
+    metadata:
+      labels:
+        app: minio
+    spec:
+      containers:
+      - name: minio
+        image: minio/minio:latest
+        args:
+        - server
+        - /data
+        - --console-address
+        - ":9001"
+        env:
+        - name: MINIO_ROOT_USER
+          value: "minio"
+        - name: MINIO_ROOT_PASSWORD
+          value: "minio123"
+        ports:
+        - containerPort: 9000
+        - containerPort: 9001
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: minio
+spec:
+  selector:
+    app: minio
+  ports:
+  - name: api
+    port: 9000
+    targetPort: 9000
+  - name: console
+    port: 9001
+    targetPort: 9001
+  type: ClusterIP
+EOF
+Step 3: Create MinIO Credentials Secret
+
+# Create credentials file
+cat <<EOF > credentials-velero
+[default]
+aws_access_key_id = minio
+aws_secret_access_key = minio123
+EOF
+
+# Create secret in velero namespace
+kubectl create namespace velero
+kubectl create secret generic cloud-credentials \
+    --namespace velero \
+    --from-file cloud=credentials-velero
+Subtask 1.2: Install Velero Server Components
+Step 1: Install Velero Server with MinIO Configuration
+
+# Install Velero server components
+velero install \
+    --provider aws \
+    --plugins velero/velero-plugin-for-aws:v1.8.0 \
+    --bucket velero-backups \
+    --secret-file ./credentials-velero \
+    --use-volume-snapshots=false \
+    --backup-location-config region=minio,s3ForcePathStyle="true",s3Url=http://minio.minio.svc.cluster.local:9000 \
+    --use-node-agent
+Step 2: Verify Velero Installation
+
+# Check Velero pods
+kubectl get pods -n velero
+
+# Verify backup location
+velero backup-location get
+Subtask 1.3: Create Sample Application with Persistent Storage
+Step 1: Deploy Application with Block Storage (using StatefulSet)
+
+# Create namespace for sample app
+kubectl create namespace sample-app
+
+# Deploy StatefulSet with persistent volume
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-headless
+  namespace: sample-app
+spec:
+  clusterIP: None
+  selector:
+    app: nginx-stateful
+  ports:
+  - port: 80
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nginx-stateful
+  namespace: sample-app
+spec:
+  serviceName: nginx-headless
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx-stateful
+  template:
+    metadata:
+      labels:
+        app: nginx-stateful
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.21
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: data
+          mountPath: /usr/share/nginx/html
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 1Gi
+EOF
+Step 2: Deploy Application with File Storage (using Deployment with RWX)
+
+# Create PVC for shared file storage
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-data
+  namespace: sample-app
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: file-app
+  namespace: sample-app
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: file-app
+  template:
+    metadata:
+      labels:
+        app: file-app
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.35
+        command: ["sleep", "3600"]
+        volumeMounts:
+        - name: shared-storage
+          mountPath: /data
+      volumes:
+      - name: shared-storage
+        persistentVolumeClaim:
+          claimName: shared-data
+EOF
+Step 3: Add Sample Data to Volumes
+
+# Add data to StatefulSet volumes
+kubectl exec -n sample-app nginx-stateful-0 -- sh -c "echo 'Block Storage Data - Pod 0' > /usr/share/nginx/html/index.html"
+kubectl exec -n sample-app nginx-stateful-1 -- sh -c "echo 'Block Storage Data - Pod 1' > /usr/share/nginx/html/index.html"
+
+# Add data to shared file storage
+kubectl exec -n sample-app deployment/file-app -- sh -c "echo 'Shared File Storage Data' > /data/shared-file.txt"
+kubectl exec -n sample-app deployment/file-app -- sh -c "echo 'Application logs and data' > /data/app-logs.txt"
+Subtask 1.4: Configure Backup Policies
+Step 1: Create Backup Schedule for Block Volumes
+
+# Create scheduled backup for StatefulSet
+cat <<EOF | kubectl apply -f -
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: block-storage-backup
+  namespace: velero
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  template:
+    metadata:
+      name: block-storage-backup
+    spec:
+      includedNamespaces:
+      - sample-app
+      includedResources:
+      - statefulsets
+      - persistentvolumeclaims
+      - persistentvolumes
+      labelSelector:
+        matchLabels:
+          app: nginx-stateful
+      ttl: 720h0m0s  # 30 days retention
+EOF
+Step 2: Create Backup Schedule for File Volumes
+
+# Create scheduled backup for file storage
+cat <<EOF | kubectl apply -f -
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: file-storage-backup
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"  # Daily at 3 AM
+  template:
+    metadata:
+      name: file-storage-backup
+    spec:
+      includedNamespaces:
+      - sample-app
+      includedResources:
+      - deployments
+      - persistentvolumeclaims
+      - persistentvolumes
+      labelSelector:
+        matchLabels:
+          app: file-app
+      ttl: 720h0m0s  # 30 days retention
+EOF
+Step 3: Create On-Demand Backup
+
+# Create immediate backup of entire namespace
+velero backup create sample-app-backup \
+    --include-namespaces sample-app \
+    --wait
+
+# Verify backup completion
+velero backup describe sample-app-backup
+Task 2: Perform Restore Operations Using Backup Data
+Subtask 2.1: Simulate Data Loss Scenario
+Step 1: Verify Current Data State
+
+# Check current data in block storage
+kubectl exec -n sample-app nginx-stateful-0 -- cat /usr/share/nginx/html/index.html
+kubectl exec -n sample-app nginx-stateful-1 -- cat /usr/share/nginx/html/index.html
+
+# Check current data in file storage
+kubectl exec -n sample-app deployment/file-app -- ls -la /data/
+kubectl exec -n sample-app deployment/file-app -- cat /data/shared-file.txt
+Step 2: Simulate Accidental Data Deletion
+
+# Delete the entire namespace to simulate disaster
+kubectl delete namespace sample-app
+
+# Verify deletion
+kubectl get namespace sample-app
+kubectl get pv | grep sample-app
+Subtask 2.2: Restore from Backup
+Step 1: List Available Backups
+
+# List all available backups
+velero backup get
+
+# Get detailed information about specific backup
+velero backup describe sample-app-backup --details
+Step 2: Perform Complete Namespace Restore
+
+# Restore the entire namespace from backup
+velero restore create sample-app-restore \
+    --from-backup sample-app-backup \
+    --wait
+
+# Monitor restore progress
+velero restore describe sample-app-restore
+Step 3: Verify Restore Completion
+
+# Check if namespace is restored
+kubectl get namespace sample-app
+
+# Verify pods are running
+kubectl get pods -n sample-app
+
+# Check persistent volumes
+kubectl get pv | grep sample-app
+kubectl get pvc -n sample-app
+Subtask 2.3: Validate Data Integrity After Restore
+Step 1: Verify Block Storage Data
+
+# Wait for pods to be ready
+kubectl wait --for=condition=ready pod -l app=nginx-stateful -n sample-app --timeout=300s
+
+# Check restored data in StatefulSet volumes
+kubectl exec -n sample-app nginx-stateful-0 -- cat /usr/share/nginx/html/index.html
+kubectl exec -n sample-app nginx-stateful-1 -- cat /usr/share/nginx/html/index.html
+Step 2: Verify File Storage Data
+
+# Wait for deployment to be ready
+kubectl wait --for=condition=available deployment/file-app -n sample-app --timeout=300s
+
+# Check restored data in shared file storage
+kubectl exec -n sample-app deployment/file-app -- ls -la /data/
+kubectl exec -n sample-app deployment/file-app -- cat /data/shared-file.txt
+kubectl exec -n sample-app deployment/file-app -- cat /data/app-logs.txt
+Subtask 2.4: Perform Selective Restore
+Step 1: Delete Specific Resources
+
+# Delete only the StatefulSet (keeping file storage intact)
+kubectl delete statefulset nginx-stateful -n sample-app
+kubectl delete pvc data-nginx-stateful-0 data-nginx-stateful-1 -n sample-app
+Step 2: Restore Only Block Storage Components
+
+# Create selective restore for StatefulSet only
+velero restore create block-storage-restore \
+    --from-backup sample-app-backup \
+    --include-resources statefulsets,persistentvolumeclaims \
+    --label-selector app=nginx-stateful \
+    --wait
+
+# Verify selective restore
+kubectl get statefulset -n sample-app
+kubectl get pvc -n sample-app
+Subtask 2.5: Test Cross-Namespace Restore
+Step 1: Create Target Namespace
+
+# Create new namespace for restore testing
+kubectl create namespace sample-app-dr
+Step 2: Restore to Different Namespace
+
+# Restore to different namespace
+velero restore create cross-namespace-restore \
+    --from-backup sample-app-backup \
+    --namespace-mappings sample-app:sample-app-dr \
+    --wait
+
+# Verify cross-namespace restore
+kubectl get all -n sample-app-dr
+kubectl get pvc -n sample-app-dr
+Advanced Backup and Restore Scenarios
+Subtask 2.6: Implement Backup Hooks
+Step 1: Create Pre and Post Backup Hooks
+
+# Create application with backup hooks
+cat <<EOF | kubectl apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: database-app
+  namespace: sample-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: database-app
+  template:
+    metadata:
+      labels:
+        app: database-app
+      annotations:
+        pre.hook.backup.velero.io/command: '["/bin/bash", "-c", "echo Preparing database for backup > /data/backup-prep.log"]'
+        pre.hook.backup.velero.io/timeout: 30s
+        post.hook.backup.velero.io/command: '["/bin/bash", "-c", "echo Database backup completed > /data/backup-complete.log"]'
+    spec:
+      containers:
+      - name: database
+        image: busybox:1.35
+        command: ["sleep", "3600"]
+        volumeMounts:
+        - name: db-storage
+          mountPath: /data
+      volumes:
+      - name: db-storage
+        persistentVolumeClaim:
+          claimName: database-pvc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: database-pvc
+  namespace: sample-app
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+Step 2: Test Backup with Hooks
+
+# Create backup that will trigger hooks
+velero backup create database-backup \
+    --include-namespaces sample-app \
+    --selector app=database-app \
+    --wait
+
+# Verify hooks executed
+kubectl exec -n sample-app deployment/database-app -- cat /data/backup-prep.log
+kubectl exec -n sample-app deployment/database-app -- cat /data/backup-complete.log
+Troubleshooting Common Issues
+Issue 1: Backup Fails to Complete
+Diagnostic Steps:
+
+# Check Velero logs
+kubectl logs -n velero deployment/velero
+
+# Check backup status
+velero backup describe <backup-name> --details
+
+# Check for resource conflicts
+kubectl get events -n velero --sort-by='.lastTimestamp'
+Issue 2: Restore Hangs or Fails
+Diagnostic Steps:
+
+# Check restore logs
+velero restore logs <restore-name>
+
+# Check for resource conflicts
+kubectl get events -A --sort-by='.lastTimestamp'
+
+# Verify storage class availability
+kubectl get storageclass
+Issue 3: Persistent Volume Issues
+Diagnostic Steps:
+
+# Check PV status
+kubectl get pv -o wide
+
+# Check PVC binding
+kubectl get pvc -A
+
+# Check storage provisioner logs
+kubectl logs -n kube-system -l app=<storage-provisioner>
+Validation and Testing
+Final Validation Steps
+Step 1: Comprehensive Backup Test
+
+# Create comprehensive backup
+velero backup create final-validation-backup \
+    --include-namespaces sample-app,sample-app-dr \
+    --wait
+
+# Verify backup contents
+velero backup describe final-validation-backup --details
+Step 2: Complete Disaster Recovery Test
+
+# Delete all test namespaces
+kubectl delete namespace sample-app sample-app-dr
+
+# Restore everything
+velero restore create disaster-recovery-test \
+    --from-backup final-validation-backup \
+    --wait
+
+# Validate complete restoration
+kubectl get all -n sample-app
+kubectl get all -n sample-app-dr
+Step 3: Performance and Integrity Verification
+
+# Check backup performance metrics
+velero backup get -o wide
+
+# Verify data integrity
+kubectl exec -n sample-app nginx-stateful-0 -- cat /usr/share/nginx/html/index.html
+kubectl exec -n sample-app deployment/file-app -- cat /data/shared-file.txt
+Cleanup
+Step 1: Remove Test Resources
+
+# Delete test namespaces
+kubectl delete namespace sample-app sample-app-dr
+
+# Remove backup schedules
+kubectl delete schedule -n velero block-storage-backup file-storage-backup
+
+# Delete backups (optional)
+velero backup delete sample-app-backup database-backup final-validation-backup
+Step 2: Uninstall Velero (Optional)
+
+# Uninstall Velero
+kubectl delete namespace velero
+
+# Remove MinIO
+kubectl delete namespace minio
+
+# Clean up credentials file
+rm credentials-velero
+Conclusion
+In this comprehensive lab, you have successfully:
+
+• Implemented Enterprise-Grade Backup Solutions: Configured Velero with MinIO object storage to create a robust backup infrastructure for Kubernetes persistent volumes
+
+• Mastered Block and File Storage Backup: Successfully backed up both StatefulSet-based block storage and shared file storage volumes, understanding the different approaches required for each storage type
+
+• Performed Complete Disaster Recovery: Demonstrated the ability to restore entire namespaces and applications from backup data, validating data integrity throughout the process
+
+• Implemented Advanced Backup Strategies: Created scheduled backups, selective restores, cross-namespace restores, and backup hooks for database applications
+
+• Developed Troubleshooting Skills: Learned to diagnose and resolve common backup and restore issues in production environments
+
+Why This Matters: Data protection is critical in production Kubernetes environments. The skills you've developed enable you to:
+
+Protect against data loss from hardware failures, human errors, or security incidents
+Meet compliance requirements for data retention and recovery
+Implement automated backup strategies that scale with your applications
+Perform confident disaster recovery operations with minimal downtime
+These capabilities are essential for maintaining business continuity and are highly valued skills in enterprise Kubernetes environments. The open-source tools and techniques you've learned can be applied across different Kubernetes distributions and cloud providers, making your knowledge broadly applicable in the industry.
