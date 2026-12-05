@@ -1,0 +1,458 @@
+Lab Material
+Lab 8: Monitor Storage Health Using Prometheus and Grafana
+Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Prometheus for monitoring storage metrics
+Set up Grafana for data visualization and dashboard creation
+Configure storage health monitoring using node_exporter
+Create comprehensive Grafana dashboards to visualize storage performance data
+Implement alerting mechanisms for storage-related issues and validate them end to end
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with YAML configuration files
+Knowledge of basic networking concepts (ports, IP addresses)
+Understanding of storage concepts (disk usage, I/O operations, filesystem types)
+Experience with text editors like vi/vim or nano
+Basic knowledge of systemd service management
+Required Software
+This lab uses a Linux cloud machine (Ubuntu 20.04 LTS or CentOS 8) with root/sudo access and internet connectivity. Install the following dependencies before starting:
+
+# Ubuntu/Debian
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y wget curl tar python3 python3-pip net-tools
+
+# CentOS/RHEL equivalent
+# sudo yum update -y
+# sudo yum install -y wget curl tar python3 python3-pip net-tools
+Lab Environment Setup
+Al Nafi Cloud Machine Access: This lab uses Al Nafi's pre-configured Linux-based cloud machines. Simply click Start Lab to access your dedicated environment. No need to build your own VM or install an operating system.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS or CentOS 8 Linux machine
+Root/sudo access
+Internet connectivity for package downloads
+Pre-installed basic utilities and text editors
+Task 1: Install and Configure Prometheus, Node Exporter, and Grafana
+Subtask 1.1: System Preparation
+Create the service users and directories needed for a hardened Prometheus installation.
+
+# Create prometheus user
+sudo useradd --no-create-home --shell /bin/false prometheus
+
+# Create necessary directories
+sudo mkdir -p /etc/prometheus
+sudo mkdir -p /var/lib/prometheus
+sudo mkdir -p /etc/prometheus/rules
+
+# Set proper ownership
+sudo chown prometheus:prometheus /etc/prometheus
+sudo chown prometheus:prometheus /var/lib/prometheus
+sudo chown prometheus:prometheus /etc/prometheus/rules
+Subtask 1.2: Download and Install Prometheus and Node Exporter
+# Navigate to temporary directory
+cd /tmp
+
+# Download Prometheus
+wget https://github.com/prometheus/prometheus/releases/download/v2.45.0/prometheus-2.45.0.linux-amd64.tar.gz
+tar xvf prometheus-2.45.0.linux-amd64.tar.gz
+cd prometheus-2.45.0.linux-amd64
+
+# Install binaries
+sudo cp prometheus /usr/local/bin/
+sudo cp promtool /usr/local/bin/
+sudo chown prometheus:prometheus /usr/local/bin/prometheus /usr/local/bin/promtool
+sudo chmod +x /usr/local/bin/prometheus /usr/local/bin/promtool
+
+# Install console templates
+sudo cp -r consoles /etc/prometheus/
+sudo cp -r console_libraries /etc/prometheus/
+sudo chown -R prometheus:prometheus /etc/prometheus/consoles /etc/prometheus/console_libraries
+
+# Download Node Exporter
+cd /tmp
+wget https://github.com/prometheus/node_exporter/releases/download/v1.6.0/node_exporter-1.6.0.linux-amd64.tar.gz
+tar xvf node_exporter-1.6.0.linux-amd64.tar.gz
+cd node_exporter-1.6.0.linux-amd64
+
+sudo cp node_exporter /usr/local/bin/
+sudo chown prometheus:prometheus /usr/local/bin/node_exporter
+sudo chmod +x /usr/local/bin/node_exporter
+
+# Create textfile collector directory used later for custom metrics
+sudo mkdir -p /var/lib/node_exporter/textfile_collector
+sudo chown prometheus:prometheus /var/lib/node_exporter/textfile_collector
+Subtask 1.3: Configure and Start Prometheus and Node Exporter as Services
+# Node Exporter systemd service, with textfile collector enabled for custom metrics
+sudo tee /etc/systemd/system/node_exporter.service > /dev/null <<EOF
+[Unit]
+Description=Node Exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=prometheus
+Group=prometheus
+Type=simple
+ExecStart=/usr/local/bin/node_exporter \
+    --collector.filesystem.mount-points-exclude='^/(sys|proc|dev|host|run)($$|/)' \
+    --collector.textfile.directory=/var/lib/node_exporter/textfile_collector \
+    --web.listen-address=0.0.0.0:9100
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable node_exporter
+sudo systemctl start node_exporter
+sudo systemctl status node_exporter --no-pager
+
+# Base Prometheus configuration
+sudo tee /etc/prometheus/prometheus.yml > /dev/null <<EOF
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - "rules/storage_rules.yml"
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets: ['localhost:9100']
+    scrape_interval: 5s
+    metrics_path: /metrics
+EOF
+
+sudo chown prometheus:prometheus /etc/prometheus/prometheus.yml
+
+# Prometheus systemd service
+sudo tee /etc/systemd/system/prometheus.service > /dev/null <<EOF
+[Unit]
+Description=Prometheus
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=prometheus
+Group=prometheus
+Type=simple
+ExecStart=/usr/local/bin/prometheus \
+    --config.file /etc/prometheus/prometheus.yml \
+    --storage.tsdb.path /var/lib/prometheus/ \
+    --web.console.templates=/etc/prometheus/consoles \
+    --web.console.libraries=/etc/prometheus/console_libraries \
+    --web.listen-address=0.0.0.0:9090 \
+    --web.enable-lifecycle \
+    --storage.tsdb.retention.time=30d
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable prometheus
+sudo systemctl start prometheus
+sudo systemctl status prometheus --no-pager
+Subtask 1.4: Install Grafana
+# Add Grafana GPG key and repository (Ubuntu/Debian)
+wget -q -O - https://packages.grafana.com/gpg.key | sudo apt-key add -
+echo "deb https://packages.grafana.com/oss/deb stable main" | sudo tee -a /etc/apt/sources.list.d/grafana.list
+
+sudo apt update
+sudo apt install -y grafana
+
+sudo systemctl enable grafana-server
+sudo systemctl start grafana-server
+sudo systemctl status grafana-server --no-pager
+Deliverable for Task 1: Run the command below. You should see active (running) for all three services and all three ports listed as LISTEN.
+
+echo "=== Service Status ==="
+for svc in prometheus node_exporter grafana-server; do
+  systemctl is-active "$svc" && echo "$svc: OK" || echo "$svc: FAILED"
+done
+
+echo "=== Listening Ports ==="
+sudo netstat -tlnp | grep -E ':(9090|9100|3000)'
+Expected output: three active lines reading OK, and three lines from netstat showing 0.0.0.0:9090, 0.0.0.0:9100, and 0.0.0.0:3000 (or :::3000) in LISTEN state.
+
+Task 2: Configure Storage Health Monitoring and Alerting Rules
+Subtask 2.1: Create Storage Alerting Rules
+Create Prometheus alerting rules that fire on low disk space, I/O wait, and disk errors.
+
+sudo tee /etc/prometheus/rules/storage_rules.yml > /dev/null <<EOF
+groups:
+  - name: storage_alerts
+    rules:
+    - alert: DiskSpaceUsage
+      expr: (node_filesystem_avail_bytes / node_filesystem_size_bytes) * 100 < 10
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Disk space usage is above 90%"
+        description: "Disk space usage is above 90% on {{ \$labels.instance }} filesystem {{ \$labels.mountpoint }}"
+
+    - alert: DiskSpaceCritical
+      expr: (node_filesystem_avail_bytes / node_filesystem_size_bytes) * 100 < 5
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Disk space usage is above 95%"
+        description: "Disk space usage is above 95% on {{ \$labels.instance }} filesystem {{ \$labels.mountpoint }}"
+
+    - alert: HighDiskIOWait
+      expr: rate(node_cpu_seconds_total{mode="iowait"}[5m]) * 100 > 10
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "High disk I/O wait time"
+        description: "Disk I/O wait time is high on {{ \$labels.instance }}"
+
+    - alert: DiskReadErrors
+      expr: increase(node_disk_read_errors_total[5m]) > 0
+      for: 1m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Disk read errors detected"
+        description: "Disk read errors detected on {{ \$labels.instance }} device {{ \$labels.device }}"
+
+    - alert: DiskWriteErrors
+      expr: increase(node_disk_write_errors_total[5m]) > 0
+      for: 1m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Disk write errors detected"
+        description: "Disk write errors detected on {{ \$labels.instance }} device {{ \$labels.device }}"
+EOF
+
+sudo chown prometheus:prometheus /etc/prometheus/rules/storage_rules.yml
+
+# Validate the rules file before reloading Prometheus
+sudo -u prometheus /usr/local/bin/promtool check rules /etc/prometheus/rules/storage_rules.yml
+
+# Reload Prometheus configuration without restarting the process
+curl -X POST http://localhost:9090/-/reload
+Expected output from promtool check rules: SUCCESS: 5 rules found (no errors reported).
+
+Subtask 2.2: Add Custom Storage Metrics via the Textfile Collector
+Create a script that publishes inode usage as custom metrics that Node Exporter will pick up automatically.
+
+sudo mkdir -p /opt/custom_metrics
+
+sudo tee /opt/custom_metrics/storage_health.sh > /dev/null <<'EOF'
+#!/bin/bash
+METRICS_FILE="/var/lib/node_exporter/textfile_collector/storage_health.prom"
+
+{
+  echo "# HELP custom_filesystem_inodes_used Filesystem inodes used"
+  echo "# TYPE custom_filesystem_inodes_used gauge"
+  echo "# HELP custom_filesystem_inodes_total Filesystem inodes total"
+  echo "# TYPE custom_filesystem_inodes_total gauge"
+
+  df -iP | tail -n +2 | while read -r filesystem inodes_total inodes_used inodes_free inodes_percent mountpoint; do
+    if [[ "$inodes_total" =~ ^[0-9]+$ && "$inodes_used" =~ ^[0-9]+$ ]]; then
+      echo "custom_filesystem_inodes_used{mountpoint=\"$mountpoint\",filesystem=\"$filesystem\"} $inodes_used"
+      echo "custom_filesystem_inodes_total{mountpoint=\"$mountpoint\",filesystem=\"$filesystem\"} $inodes_total"
+    fi
+  done
+} > "$METRICS_FILE.tmp"
+
+mv "$METRICS_FILE.tmp" "$METRICS_FILE"
+EOF
+
+sudo chmod +x /opt/custom_metrics/storage_health.sh
+
+# Run once to generate initial metrics
+sudo -u prometheus /opt/custom_metrics/storage_health.sh
+
+# Schedule it to run every minute
+(sudo crontab -u prometheus -l 2>/dev/null; echo "* * * * * /opt/custom_metrics/storage_health.sh") | sudo crontab -u prometheus -
+Deliverable for Task 2: Confirm the rules are loaded and the custom metric is being scraped.
+
+# Confirm the rule group is active in Prometheus
+curl -s http://localhost:9090/api/v1/rules | python3 -m json.tool | grep -A2 '"name": "storage_alerts"'
+
+# Confirm the custom metric is exposed by node_exporter
+curl -s http://localhost:9100/metrics | grep custom_filesystem_inodes_used
+Expected result: the first command shows "name": "storage_alerts" followed by rule details; the second command lists one custom_filesystem_inodes_used{...} line per mounted filesystem with a nonzero value.
+
+Task 3: Build Grafana Dashboards and Validate Alerts Under Load
+Subtask 3.1: Connect Grafana to Prometheus via Provisioning
+Instead of manual UI clicks, provision the data source and dashboard as code so the setup is reproducible.
+
+sudo mkdir -p /etc/grafana/provisioning/datasources
+sudo mkdir -p /etc/grafana/provisioning/dashboards
+sudo mkdir -p /opt/grafana/dashboards
+
+sudo tee /etc/grafana/provisioning/datasources/prometheus.yml > /dev/null <<EOF
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://localhost:9090
+    isDefault: true
+    editable: true
+EOF
+
+sudo tee /etc/grafana/provisioning/dashboards/storage-dashboards.yml > /dev/null <<EOF
+apiVersion: 1
+
+providers:
+  - name: 'storage-monitoring'
+    orgId: 1
+    folder: 'Storage'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10
+    allowUiUpdates: true
+    options:
+      path: /opt/grafana/dashboards
+EOF
+Subtask 3.2: Create the Storage Monitoring Dashboard JSON
+sudo tee /opt/grafana/dashboards/storage-monitoring.json > /dev/null <<'EOF'
+{
+  "dashboard": {
+    "id": null,
+    "title": "Storage Monitoring Dashboard",
+    "tags": ["storage", "monitoring"],
+    "timezone": "browser",
+    "schemaVersion": 39,
+    "version": 1,
+    "panels": [
+      {
+        "id": 1,
+        "title": "Filesystem Usage (%)",
+        "type": "timeseries",
+        "targets": [
+          {
+            "expr": "(1 - (node_filesystem_avail_bytes / node_filesystem_size_bytes)) * 100",
+            "legendFormat": "{{mountpoint}} - {{fstype}}"
+          }
+        ],
+        "fieldConfig": { "defaults": { "unit": "percent" } },
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+      },
+      {
+        "id": 2,
+        "title": "Disk I/O Operations per Second",
+        "type": "timeseries",
+        "targets": [
+          { "expr": "rate(node_disk_reads_completed_total[5m])", "legendFormat": "{{device}} reads" },
+          { "expr": "rate(node_disk_writes_completed_total[5m])", "legendFormat": "{{device}} writes" }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+      },
+      {
+        "id": 3,
+        "title": "Disk I/O Bytes per Second",
+        "type": "timeseries",
+        "targets": [
+          { "expr": "rate(node_disk_read_bytes_total[5m])", "legendFormat": "{{device}} read" },
+          { "expr": "rate(node_disk_written_bytes_total[5m])", "legendFormat": "{{device}} write" }
+        ],
+        "fieldConfig": { "defaults": { "unit": "Bps" } },
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 }
+      },
+      {
+        "id": 4,
+        "title": "I/O Wait Time (%)",
+        "type": "timeseries",
+        "targets": [
+          { "expr": "rate(node_cpu_seconds_total{mode=\"iowait\"}[5m]) * 100", "legendFormat": "{{instance}}" }
+        ],
+        "fieldConfig": { "defaults": { "unit": "percent" } },
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 }
+      },
+      {
+        "id": 5,
+        "title": "Inode Usage Count",
+        "type": "timeseries",
+        "targets": [
+          { "expr": "custom_filesystem_inodes_used", "legendFormat": "{{mountpoint}}" }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 }
+      },
+      {
+        "id": 6,
+        "title": "Node Exporter Status",
+        "type": "stat",
+        "targets": [
+          { "expr": "up{job=\"node_exporter\"}", "legendFormat": "{{instance}}" }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 }
+      }
+    ],
+    "time": { "from": "now-1h", "to": "now" },
+    "refresh": "10s"
+  },
+  "overwrite": true
+}
+EOF
+
+sudo chown -R grafana:grafana /opt/grafana/dashboards
+sudo systemctl restart grafana-server
+sudo systemctl status grafana-server --no-pager
+Subtask 3.3: Generate Storage Load and Validate the Alert Fires
+Create controlled disk load, then confirm the dashboard reflects it and the alert transitions from inactive to pending/firing.
+
+sudo tee /opt/custom_metrics/storage_load_test.sh > /dev/null <<'EOF'
+#!/bin/bash
+TEST_DIR="/tmp/storage_test"
+mkdir -p "$TEST_DIR"
+
+echo "Generating I/O load (writes and reads)..."
+dd if=/dev/zero of="$TEST_DIR/test_file" bs=1M count=200 2>/dev/null
+for i in 1 2 3 4 5; do
+  dd if="$TEST_DIR/test_file" of=/dev/null bs=1M 2>/dev/null
+done
+
+echo "Filling available space in $TEST_DIR to trigger disk space alerts..."
+AVAILABLE_KB=$(df "$TEST_DIR" | tail -1 | awk '{print $4}')
+FILL_KB=$(( AVAILABLE_KB * 92 / 100 ))
+dd if=/dev/zero of="$TEST_DIR/fill_file" bs=1K count="$FILL_KB" 2>/dev/null
+
+echo "Load test data written. Inspect Grafana and Prometheus now."
+echo "Run the cleanup step manually afterward: rm -rf $TEST_DIR"
+EOF
+
+sudo chmod +x /opt/custom_metrics/storage_load_test.sh
+sudo /opt/custom_metrics/storage_load_test.sh
+Now check the alert state and dashboard data:
+
+# Check alert state (expect state to move from "inactive" toward "pending" or "firing"
+# if the filesystem hosting /tmp crosses the configured thresholds)
+curl -s http://localhost:9090/api/v1/alerts | python3 -m json.tool
+
+# Confirm the filesystem usage metric reflects the new load
+curl -s 'http://localhost:9090/api/v1/query?query=(1 - (node_filesystem_avail_bytes / node_filesystem_size_bytes)) * 100' | python3 -m json.tool
+Clean up after you have observed the effect:
+
+rm -rf /tmp/storage_test
+Deliverable for Task 3: Log in to http://YOUR_SERVER_IP:3000 (default admin/admin), open the Storage folder, and confirm the "Storage Monitoring Dashboard" renders all six panels with live data. Additionally, paste the output of the curl -s http://localhost:9090/api/v1/alerts command showing at least one alert in state: "pending" or state: "firing" during the load test, and confirm it returns to state: "inactive" a few minutes after cleanup.
+
+Expected Outcomes
+A running Prometheus, Node Exporter, and Grafana stack with Node Exporter's textfile collector emitting a custom inode-usage metric alongside built-in storage metrics
+A provisioned Grafana dashboard with six working panels covering filesystem usage, I/O throughput, I/O wait, and node availability
+A validated alerting pipeline in which the DiskSpaceUsage (or related) rule can be observed transitioning through inactive, pending, and back to inactive states in response to real disk load
+Troubleshooting
+If a Prometheus target shows as down in http://localhost:9090/api/v1/targets, what steps would you take to determine whether the problem is a firewall/network issue, a misconfigured scrape target address, or the exporter process itself not running â�� and how would you confirm which one it is using only systemctl, curl, and journalctl?
+
+If the Grafana dashboard panels show "No data" even though Prometheus has metrics available via curl queries, what would you check first: the data source configuration, the panel's PromQL query, the Grafana service logs, or the time range selected in the dashboard? Walk through how you would isolate the actual cause.
+
+Conclusion
+In this lab, you built a complete storage health monitoring stack from the ground up: Prometheus scraping metrics from Node Exporter, a custom textfile-collector script publishing additional inode-level metrics, a set of alerting rules covering disk space, I/O wait, and disk errors, and a provisioned Grafana dashboard visualizing all of it in real time. You also validated the pipeline end to end by generating real disk load and observing an alert move through its states rather than just trusting a static configuration. The skills practiced here â�� exporter configuration, PromQL rule authoring, dashboard-as-code provisioning, and live alert verification â�� are directly transferable to production observability work. As a next step, consider deploying AlertManager to route these alerts to email or Slack, writing a custom Prometheus exporter in Python for an application-specific metric, or extending the rule set with recording rules to reduce query load on long time ranges.
