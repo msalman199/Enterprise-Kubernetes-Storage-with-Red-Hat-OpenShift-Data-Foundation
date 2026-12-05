@@ -1,0 +1,131 @@
+e Issues
+Check for storage bottlenecks
+
+# Monitor Ceph OSD performance
+oc rsh -n openshift-storage deployment/rook-ceph-tools
+
+# Inside toolbox
+ceph osd tree
+ceph pg dump | grep -E "active|degraded|misplaced"
+ceph health detail
+exit
+Analyze storage class parameters
+
+# Check current storage class configuration
+oc get storageclass ocs-storagecluster-ceph-rbd -o yaml
+
+# Create optimized storage class for better performance
+cat << 'EOF' > high-performance-sc.yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ocs-storagecluster-ceph-rbd-high-perf
+provisioner: openshift-storage.rbd.csi.ceph.com
+parameters:
+  clusterID: openshift-storage
+  pool: ocs-storagecluster-cephblockpool
+  imageFeatures: layering
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: openshift-storage
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: openshift-storage
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: openshift-storage
+  csi.storage.k8s.io/fstype: ext4
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+EOF
+
+oc apply -f high-performance-sc.yaml
+Test with optimized configuration ```yaml cat << 'EOF' > optimized-performance-app.yaml apiVersion: v1 kind: PersistentVolumeClaim metadata: name: optimized-pvc namespace: storage-troubleshooting spec: accessModes: - ReadWriteOnce resources: requests: storage: 20Gi storageClassName: ocs-storagecluster-ceph-rbd-high-perf
+apiVersion: apps/v1 kind: Deployment metadata: name: optimized-app namespace: storage-troubleshooting spec: replicas: 1 selector: matchLabels: app: optimized-app template: metadata: labels: app: optimized-app spec: containers: - name: test-container image: quay.io/openshift/origin-tests:latest command: ["/bin/bash"] args: ["-c", "while true; do sleep 3600; done"] volumeMounts: - name: storage mountPath: /data resources: requests: memory: "1Gi" cpu: "1000m" limits: memory: "2Gi" cpu: "2000m" volumes: - name: storage persistentVolumeClaim: claimName: optimized-pvc EOF
+
+oc apply -f optimized-performance-app.yaml
+
+
+Subtask 3.5: Compare Performance Results
+Run comparative performance tests
+
+# Wait for optimized pod to be ready
+oc wait --for=condition=Ready pod -l app=optimized-app -n storage-troubleshooting --timeout=300s
+
+# Get optimized pod name
+OPT_POD_NAME=$(oc get pods -n storage-troubleshooting -l app=optimized-app -o jsonpath='{.items[0].metadata.name}')
+
+# Test optimized storage performance
+echo "Testing optimized storage performance..."
+time oc exec -n storage-troubleshooting $OPT_POD_NAME -- dd if=/dev/zero of=/data/testfile bs=1M count=100 oflag=direct
+Document performance improvements ```bash # Create performance comparison report cat << 'EOF' > performance-report.txt Storage Performance Troubleshooting Report
+Issues Identified:
+
+Large PVC requests causing provisioning failures
+Node affinity conflicts preventing volume attachment
+Multi-attach scenarios with ReadWriteOnce volumes
+Suboptimal storage class configuration
+Resolutions Applied:
+
+Adjusted PVC size requests to reasonable limits
+Fixed node selector configurations
+Scaled deployments appropriately for volume access modes
+Created optimized storage class with better parameters
+Performance Improvements:
+
+Baseline performance: [Record your dd test results]
+Optimized performance: [Record your optimized dd test results]
+Improvement percentage: [Calculate improvement] EOF
+echo "Performance report created: performance-report.txt" ```
+
+Troubleshooting Tips
+Common Storage Issues and Solutions
+Issue: PVC stuck in Pending state
+
+Diagnosis: Check storage class availability, node resources, and Ceph cluster health
+Solution: Verify storage class exists, ensure sufficient storage capacity, check Ceph status
+Issue: Volume attachment failures
+
+Diagnosis: Check node affinity, CSI driver logs, and VolumeAttachment objects
+Solution: Fix node selectors, restart CSI pods if necessary, verify node connectivity
+Issue: Poor storage performance
+
+Diagnosis: Monitor Ceph cluster health, check OSD performance, analyze I/O patterns
+Solution: Optimize storage class parameters, ensure proper resource allocation, check network connectivity
+Issue: Multi-attach errors
+
+Diagnosis: Check access modes and replica counts
+Solution: Use appropriate access modes (RWX for multi-pod access), adjust replica counts
+Useful Commands for Storage Troubleshooting
+# Quick health checks
+oc get storagecluster -n openshift-storage
+oc get pods -n openshift-storage | grep -v Running
+oc get pvc --all-namespaces | grep -v Bound
+
+# Log analysis
+oc logs -n openshift-storage -l app=rook-ceph-operator
+oc logs -n openshift-storage -l app=csi-rbdplugin-provisioner
+
+# Ceph cluster diagnostics
+oc rsh -n openshift-storage deployment/rook-ceph-tools
+ceph status
+ceph health detail
+ceph osd status
+Cleanup
+Remove test applications and resources
+# Delete all test resources
+oc delete project storage-troubleshooting
+
+# Remove custom storage class
+oc delete storageclass ocs-storagecluster-ceph-rbd-high-perf
+
+# Clean up any remaining PVs (if needed)
+oc get pv | grep Released
+Conclusion
+In this lab, you have successfully learned how to troubleshoot OpenShift Data Foundation storage issues through hands-on experience. You have:
+
+Mastered log analysis techniques for diagnosing storage problems using OpenShift CLI and examining operator, CSI driver, and Ceph cluster logs
+Resolved volume attachment issues by identifying node affinity problems, multi-attach conflicts, and CSI driver issues
+Optimized storage performance by analyzing bottlenecks, creating optimized storage classes, and conducting comparative performance testing
+Applied systematic troubleshooting methodologies that can be used in real-world production environments
+These skills are essential for maintaining reliable storage infrastructure in enterprise Kubernetes environments. The troubleshooting techniques you've learned will help you quickly identify and resolve storage issues, minimize downtime, and optimize performance in production OpenShift clusters.
+
+The systematic approach to storage troubleshooting—from log analysis to performance optimization—provides a solid foundation for managing complex storage scenarios in enterprise environments. Remember to always check logs first, verify configurations, and test solutions in non-production environments before applying them to critical systems.
