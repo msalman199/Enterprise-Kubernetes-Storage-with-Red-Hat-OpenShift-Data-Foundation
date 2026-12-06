@@ -1,0 +1,798 @@
+Lab 12: Create and Manage Virtual Machines with OpenShift Data Foundation
+Objectives
+By the end of this lab, you will be able to:
+
+Install and configure OpenShift Virtualization Operator on an OpenShift cluster
+Create and deploy virtual machines using OpenShift Virtualization
+Integrate OpenShift Data Foundation storage with virtual machines
+Attach persistent block storage to virtual machines
+Monitor virtual machine resource usage and performance
+Manage VM lifecycle operations including start, stop, and migration
+Troubleshoot common virtualization issues in OpenShift environments
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, persistent volumes)
+Familiarity with OpenShift cluster administration
+Knowledge of Linux command line operations
+Understanding of virtualization concepts
+Experience with YAML configuration files
+Basic networking knowledge
+Completed previous labs on OpenShift Data Foundation basics
+Required Knowledge Areas
+OpenShift cluster operations
+Storage concepts and persistent volumes
+Virtual machine fundamentals
+Container orchestration principles
+Lab Environment Setup
+Ready-to-Use Cloud Machines
+Al Nafi provides pre-configured Linux-based cloud machines for this lab. Simply click Start Lab to access your environment. No need to build your own virtual machines or configure infrastructure.
+
+Your lab environment includes:
+
+OpenShift cluster with admin access
+OpenShift Data Foundation pre-installed
+Command-line tools (oc, kubectl)
+Web console access
+Sufficient resources for VM creation
+Task 1: Install and Configure OpenShift Virtualization Operator
+Subtask 1.1: Verify Cluster Prerequisites
+First, let's verify that your OpenShift cluster meets the requirements for virtualization.
+
+Access your OpenShift cluster
+# Login to your OpenShift cluster
+oc login --server=https://api.your-cluster.com:6443 --username=admin
+
+# Verify cluster status
+oc get nodes
+Check hardware virtualization support
+# Verify nodes support virtualization
+oc debug node/worker-node-1 -- chroot /host lscpu | grep Virtualization
+
+# Check for required CPU features
+oc debug node/worker-node-1 -- chroot /host cat /proc/cpuinfo | grep -E "(vmx|svm)"
+Verify cluster resources
+# Check available resources
+oc describe nodes | grep -A 5 "Allocated resources"
+
+# Verify OpenShift Data Foundation is running
+oc get pods -n openshift-storage
+Subtask 1.2: Install OpenShift Virtualization Operator
+Create the virtualization namespace
+# Create the openshift-cnv namespace
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-cnv
+  labels:
+    name: openshift-cnv
+EOF
+Create the OperatorGroup
+# Create OperatorGroup for CNV
+cat << EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kubevirt-hyperconverged-group
+  namespace: openshift-cnv
+spec:
+  targetNamespaces:
+  - openshift-cnv
+EOF
+Install the OpenShift Virtualization Operator
+# Create subscription for CNV operator
+cat << EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: hco-operatorhub
+  namespace: openshift-cnv
+spec:
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  name: kubevirt-hyperconverged
+  channel: "stable"
+  installPlanApproval: Automatic
+EOF
+Verify operator installation
+# Check operator installation status
+oc get csv -n openshift-cnv
+
+# Wait for operator to be ready
+oc wait --for=condition=Succeeded csv -l operators.coreos.com/kubevirt-hyperconverged.openshift-cnv -n openshift-cnv --timeout=600s
+Subtask 1.3: Deploy HyperConverged Cluster
+Create HyperConverged custom resource
+# Deploy HyperConverged cluster
+cat << EOF | oc apply -f -
+apiVersion: hco.kubevirt.io/v1beta1
+kind: HyperConverged
+metadata:
+  name: kubevirt-hyperconverged
+  namespace: openshift-cnv
+spec:
+  infra: {}
+  workloads: {}
+EOF
+Monitor deployment progress
+# Watch HyperConverged deployment
+oc get hco -n openshift-cnv kubevirt-hyperconverged -w
+
+# Check all virtualization pods are running
+oc get pods -n openshift-cnv
+Verify virtualization components
+# Check KubeVirt installation
+oc get kubevirt -n openshift-cnv
+
+# Verify CDI (Containerized Data Importer)
+oc get cdi -n openshift-cnv
+
+# Check network components
+oc get pods -n openshift-cnv | grep bridge
+Task 2: Create Virtual Machines Using OpenShift Virtualization
+Subtask 2.1: Prepare VM Storage Classes
+Verify available storage classes
+# List available storage classes
+oc get storageclass
+
+# Check ODF storage classes
+oc get storageclass | grep ocs
+Create a dedicated storage class for VMs
+# Create VM-optimized storage class
+cat << EOF | oc apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ocs-storagecluster-ceph-rbd-virtualization
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "false"
+provisioner: openshift-storage.rbd.csi.ceph.com
+parameters:
+  clusterID: openshift-storage
+  pool: ocs-storagecluster-cephblockpool
+  imageFeatures: layering
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: openshift-storage
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: openshift-storage
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: openshift-storage
+  csi.storage.k8s.io/fstype: ext4
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+EOF
+Subtask 2.2: Create Your First Virtual Machine
+Create a namespace for VMs
+# Create namespace for virtual machines
+oc create namespace vm-lab
+
+# Set context to the new namespace
+oc project vm-lab
+Create a Fedora virtual machine
+# Create Fedora VM with cloud-init
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: fedora-vm-01
+  namespace: vm-lab
+  labels:
+    app: fedora-vm-01
+spec:
+  running: false
+  template:
+    metadata:
+      labels:
+        kubevirt.io/vm: fedora-vm-01
+    spec:
+      domain:
+        cpu:
+          cores: 2
+        devices:
+          disks:
+          - disk:
+              bus: virtio
+            name: containerdisk
+          - disk:
+              bus: virtio
+            name: cloudinitdisk
+          interfaces:
+          - masquerade: {}
+            name: default
+        machine:
+          type: pc-q35-rhel8.4.0
+        resources:
+          requests:
+            memory: 2Gi
+      networks:
+      - name: default
+        pod: {}
+      volumes:
+      - containerDisk:
+          image: quay.io/kubevirt/fedora-cloud-container-disk-demo:latest
+        name: containerdisk
+      - cloudInitNoCloud:
+          userData: |
+            #cloud-config
+            user: fedora
+            password: fedora
+            chpasswd: { expire: False }
+            ssh_authorized_keys:
+              - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC...
+        name: cloudinitdisk
+EOF
+Start the virtual machine
+# Start the VM
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":true}}'
+
+# Check VM status
+oc get vm fedora-vm-01
+
+# Monitor VM instance
+oc get vmi fedora-vm-01
+Verify VM is running
+# Check VM pods
+oc get pods -l kubevirt.io/vm=fedora-vm-01
+
+# Get VM details
+oc describe vm fedora-vm-01
+Subtask 2.3: Create Windows Virtual Machine
+Create Windows VM with persistent storage
+# Create Windows VM
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: windows-vm-01
+  namespace: vm-lab
+spec:
+  running: false
+  template:
+    metadata:
+      labels:
+        kubevirt.io/vm: windows-vm-01
+    spec:
+      domain:
+        cpu:
+          cores: 4
+        devices:
+          disks:
+          - disk:
+              bus: sata
+            name: windows-disk
+          - disk:
+              bus: sata
+            name: virtiocontainerdisk
+          interfaces:
+          - masquerade: {}
+            name: default
+        machine:
+          type: pc-q35-rhel8.4.0
+        resources:
+          requests:
+            memory: 4Gi
+      networks:
+      - name: default
+        pod: {}
+      volumes:
+      - dataVolume:
+          name: windows-vm-01-disk
+        name: windows-disk
+      - containerDisk:
+          image: quay.io/kubevirt/virtio-container-disk:latest
+        name: virtiocontainerdisk
+  dataVolumeTemplates:
+  - metadata:
+      name: windows-vm-01-disk
+    spec:
+      pvc:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 50Gi
+        storageClassName: ocs-storagecluster-ceph-rbd-virtualization
+      source:
+        registry:
+          url: "docker://quay.io/kubevirt/windows-server-2019-container-disk-demo:latest"
+EOF
+Monitor Windows VM creation
+# Check DataVolume creation
+oc get dv windows-vm-01-disk
+
+# Monitor import progress
+oc describe dv windows-vm-01-disk
+
+# Start Windows VM when ready
+oc patch vm windows-vm-01 --type merge -p '{"spec":{"running":true}}'
+Task 3: Attach Block Storage to Virtual Machines
+Subtask 3.1: Create Additional Storage Volumes
+Create a data disk for the Fedora VM
+# Create additional PVC for data storage
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fedora-data-disk
+  namespace: vm-lab
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: ocs-storagecluster-ceph-rbd-virtualization
+EOF
+Verify PVC creation
+# Check PVC status
+oc get pvc fedora-data-disk
+
+# Verify storage provisioning
+oc describe pvc fedora-data-disk
+Subtask 3.2: Attach Storage to Running VM
+Stop the VM before adding storage
+# Stop the Fedora VM
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":false}}'
+
+# Wait for VM to stop
+oc wait --for=delete vmi/fedora-vm-01 --timeout=300s
+Add the data disk to VM configuration
+# Update VM with additional disk
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: fedora-vm-01
+  namespace: vm-lab
+  labels:
+    app: fedora-vm-01
+spec:
+  running: false
+  template:
+    metadata:
+      labels:
+        kubevirt.io/vm: fedora-vm-01
+    spec:
+      domain:
+        cpu:
+          cores: 2
+        devices:
+          disks:
+          - disk:
+              bus: virtio
+            name: containerdisk
+          - disk:
+              bus: virtio
+            name: cloudinitdisk
+          - disk:
+              bus: virtio
+            name: data-disk
+          interfaces:
+          - masquerade: {}
+            name: default
+        machine:
+          type: pc-q35-rhel8.4.0
+        resources:
+          requests:
+            memory: 2Gi
+      networks:
+      - name: default
+        pod: {}
+      volumes:
+      - containerDisk:
+          image: quay.io/kubevirt/fedora-cloud-container-disk-demo:latest
+        name: containerdisk
+      - cloudInitNoCloud:
+          userData: |
+            #cloud-config
+            user: fedora
+            password: fedora
+            chpasswd: { expire: False }
+        name: cloudinitdisk
+      - name: data-disk
+        persistentVolumeClaim:
+          claimName: fedora-data-disk
+EOF
+Start the VM with new storage
+# Start the updated VM
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":true}}'
+
+# Verify VM is running with new disk
+oc get vmi fedora-vm-01 -o yaml | grep -A 10 volumes
+Subtask 3.3: Configure Storage Inside the VM
+Access the VM console
+# Connect to VM console
+virtctl console fedora-vm-01
+Format and mount the new disk (Inside VM console)
+# List available disks
+sudo fdisk -l
+
+# Create partition on new disk (assuming /dev/vdc)
+sudo fdisk /dev/vdc
+# Type: n (new partition), p (primary), 1 (partition number), Enter, Enter, w (write)
+
+# Format the partition
+sudo mkfs.ext4 /dev/vdc1
+
+# Create mount point
+sudo mkdir /data
+
+# Mount the disk
+sudo mount /dev/vdc1 /data
+
+# Add to fstab for persistent mounting
+echo '/dev/vdc1 /data ext4 defaults 0 2' | sudo tee -a /etc/fstab
+
+# Verify mount
+df -h /data
+Test storage functionality
+# Create test file
+sudo touch /data/test-file.txt
+echo "Storage test successful" | sudo tee /data/test-file.txt
+
+# Verify file creation
+cat /data/test-file.txt
+
+# Exit console (Ctrl+] to disconnect)
+Subtask 3.4: Create Snapshot-Capable Storage
+Create a VolumeSnapshot class
+# Create VolumeSnapshotClass for RBD
+cat << EOF | oc apply -f -
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: ocs-storagecluster-rbdplugin-snapclass
+driver: openshift-storage.rbd.csi.ceph.com
+deletionPolicy: Delete
+parameters:
+  clusterID: openshift-storage
+  csi.storage.k8s.io/snapshotter-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/snapshotter-secret-namespace: openshift-storage
+EOF
+Create a snapshot of VM storage
+# Create snapshot of the data disk
+cat << EOF | oc apply -f -
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: fedora-data-snapshot-1
+  namespace: vm-lab
+spec:
+  volumeSnapshotClassName: ocs-storagecluster-rbdplugin-snapclass
+  source:
+    persistentVolumeClaimName: fedora-data-disk
+EOF
+Verify snapshot creation
+# Check snapshot status
+oc get volumesnapshot fedora-data-snapshot-1
+
+# Get snapshot details
+oc describe volumesnapshot fedora-data-snapshot-1
+Task 4: Monitor VM Resource Usage
+Subtask 4.1: Set Up Monitoring Tools
+Verify Prometheus is available
+# Check if monitoring is enabled
+oc get pods -n openshift-monitoring | grep prometheus
+
+# Verify metrics are being collected
+oc get servicemonitor -n openshift-cnv
+Access VM metrics
+# Get VM resource usage
+oc top vmi fedora-vm-01
+
+# Check VM metrics via API
+oc get --raw /apis/metrics.k8s.io/v1beta1/namespaces/vm-lab/pods | jq '.items[] | select(.metadata.name | contains("fedora-vm-01"))'
+Subtask 4.2: Create Custom Monitoring Dashboard
+Create a monitoring script
+# Create VM monitoring script
+cat << 'EOF' > vm-monitor.sh
+#!/bin/bash
+
+NAMESPACE="vm-lab"
+VM_NAME="fedora-vm-01"
+
+echo "=== VM Resource Monitoring ==="
+echo "Timestamp: $(date)"
+echo
+
+# Get VM status
+echo "VM Status:"
+oc get vm $VM_NAME -n $NAMESPACE -o custom-columns=NAME:.metadata.name,STATUS:.status.printableStatus,READY:.status.ready
+
+echo
+echo "VM Instance Details:"
+oc get vmi $VM_NAME -n $NAMESPACE -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,NODE:.status.nodeName,IP:.status.interfaces[0].ipAddress
+
+echo
+echo "Resource Usage:"
+oc top vmi $VM_NAME -n $NAMESPACE 2>/dev/null || echo "Metrics not available yet"
+
+echo
+echo "Storage Usage:"
+oc get pvc -n $NAMESPACE -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CAPACITY:.status.capacity.storage,STORAGECLASS:.spec.storageClassName
+
+echo
+echo "VM Pods:"
+oc get pods -n $NAMESPACE -l kubevirt.io/vm=$VM_NAME -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,NODE:.spec.nodeName,CPU:.spec.containers[0].resources.requests.cpu,MEMORY:.spec.containers[0].resources.requests.memory
+EOF
+
+chmod +x vm-monitor.sh
+Run monitoring script
+# Execute monitoring
+./vm-monitor.sh
+
+# Create continuous monitoring
+watch -n 30 ./vm-monitor.sh
+Subtask 4.3: Configure Resource Limits and Requests
+Update VM with resource limits
+# Stop VM for configuration update
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":false}}'
+
+# Update VM with resource limits
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: fedora-vm-01
+  namespace: vm-lab
+spec:
+  running: false
+  template:
+    metadata:
+      labels:
+        kubevirt.io/vm: fedora-vm-01
+    spec:
+      domain:
+        cpu:
+          cores: 2
+        devices:
+          disks:
+          - disk:
+              bus: virtio
+            name: containerdisk
+          - disk:
+              bus: virtio
+            name: cloudinitdisk
+          - disk:
+              bus: virtio
+            name: data-disk
+          interfaces:
+          - masquerade: {}
+            name: default
+        machine:
+          type: pc-q35-rhel8.4.0
+        resources:
+          requests:
+            memory: 2Gi
+            cpu: 1000m
+          limits:
+            memory: 4Gi
+            cpu: 2000m
+      networks:
+      - name: default
+        pod: {}
+      volumes:
+      - containerDisk:
+          image: quay.io/kubevirt/fedora-cloud-container-disk-demo:latest
+        name: containerdisk
+      - cloudInitNoCloud:
+          userData: |
+            #cloud-config
+            user: fedora
+            password: fedora
+            chpasswd: { expire: False }
+        name: cloudinitdisk
+      - name: data-disk
+        persistentVolumeClaim:
+          claimName: fedora-data-disk
+EOF
+Start VM and verify resource allocation
+# Start VM with new resource limits
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":true}}'
+
+# Verify resource allocation
+oc describe vmi fedora-vm-01 | grep -A 10 "Limits\|Requests"
+Subtask 4.4: Set Up Alerting for VM Resources
+Create resource monitoring alerts
+# Create PrometheusRule for VM monitoring
+cat << EOF | oc apply -f -
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vm-monitoring-rules
+  namespace: vm-lab
+  labels:
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+  - name: vm.rules
+    rules:
+    - alert: VMHighCPUUsage
+      expr: kubevirt_vmi_vcpu_seconds_total > 0.8
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "VM CPU usage is high"
+        description: "VM {{ \$labels.name }} CPU usage is above 80%"
+    
+    - alert: VMHighMemoryUsage
+      expr: kubevirt_vmi_memory_used_bytes / kubevirt_vmi_memory_available_bytes > 0.9
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: "VM Memory usage is high"
+        description: "VM {{ \$labels.name }} memory usage is above 90%"
+EOF
+Verify alert rules
+# Check if PrometheusRule is created
+oc get prometheusrule vm-monitoring-rules -n vm-lab
+
+# Verify rules are loaded (may take a few minutes)
+oc logs -n openshift-monitoring -l app.kubernetes.io/name=prometheus | grep "vm.rules"
+Advanced VM Management Operations
+Subtask 4.5: VM Migration and High Availability
+Enable live migration
+# Check if live migration is supported
+oc get nodes -o custom-columns=NAME:.metadata.name,MIGRATION:.metadata.labels.kubevirt\.io/schedulable
+
+# Create VM with migration policy
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: migratable-vm
+  namespace: vm-lab
+spec:
+  running: true
+  template:
+    metadata:
+      labels:
+        kubevirt.io/vm: migratable-vm
+    spec:
+      evictionStrategy: LiveMigrate
+      domain:
+        cpu:
+          cores: 1
+        devices:
+          disks:
+          - disk:
+              bus: virtio
+            name: containerdisk
+          interfaces:
+          - masquerade: {}
+            name: default
+        machine:
+          type: pc-q35-rhel8.4.0
+        resources:
+          requests:
+            memory: 1Gi
+      networks:
+      - name: default
+        pod: {}
+      volumes:
+      - containerDisk:
+          image: quay.io/kubevirt/fedora-cloud-container-disk-demo:latest
+        name: containerdisk
+EOF
+Perform live migration
+# Check current node
+oc get vmi migratable-vm -o custom-columns=NAME:.metadata.name,NODE:.status.nodeName
+
+# Trigger migration
+cat << EOF | oc apply -f -
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstanceMigration
+metadata:
+  name: migration-job-1
+  namespace: vm-lab
+spec:
+  vmiName: migratable-vm
+EOF
+
+# Monitor migration progress
+oc get vmim migration-job-1 -w
+
+# Verify VM moved to different node
+oc get vmi migratable-vm -o custom-columns=NAME:.metadata.name,NODE:.status.nodeName
+Troubleshooting Common Issues
+Common Issue 1: VM Won't Start
+# Check VM events
+oc describe vm fedora-vm-01
+
+# Check VMI events
+oc describe vmi fedora-vm-01
+
+# Check pod logs
+oc logs -l kubevirt.io/vm=fedora-vm-01
+
+# Verify storage availability
+oc get pvc -n vm-lab
+Common Issue 2: Storage Attachment Problems
+# Check PVC binding
+oc get pvc fedora-data-disk -o yaml
+
+# Verify storage class
+oc describe storageclass ocs-storagecluster-ceph-rbd-virtualization
+
+# Check Ceph cluster health
+oc get cephcluster -n openshift-storage
+Common Issue 3: Network Connectivity Issues
+# Check VM network configuration
+oc get vmi fedora-vm-01 -o yaml | grep -A 20 networks
+
+# Verify pod network
+oc get pods -l kubevirt.io/vm=fedora-vm-01 -o wide
+
+# Check service connectivity
+oc get svc -n vm-lab
+Lab Cleanup
+Clean Up Resources
+# Stop all VMs
+oc patch vm fedora-vm-01 --type merge -p '{"spec":{"running":false}}'
+oc patch vm windows-vm-01 --type merge -p '{"spec":{"running":false}}'
+oc patch vm migratable-vm --type merge -p '{"spec":{"running":false}}'
+
+# Wait for VMs to stop
+oc wait --for=delete vmi --all -n vm-lab --timeout=300s
+
+# Delete VMs
+oc delete vm --all -n vm-lab
+
+# Delete PVCs
+oc delete pvc --all -n vm-lab
+
+# Delete snapshots
+oc delete volumesnapshot --all -n vm-lab
+
+# Delete namespace
+oc delete namespace vm-lab
+
+# Clean up monitoring rules
+oc delete prometheusrule vm-monitoring-rules -n vm-lab 2>/dev/null || true
+Conclusion
+Congratulations! You have successfully completed Lab 12: Create and Manage Virtual Machines with OpenShift Data Foundation.
+
+What You Accomplished
+In this comprehensive lab, you have:
+
+Installed OpenShift Virtualization: Successfully deployed the OpenShift Virtualization Operator and configured a HyperConverged cluster, enabling your OpenShift environment to run virtual machines alongside containers.
+
+Created Multiple Virtual Machines: Built both Linux (Fedora) and Windows virtual machines using different deployment methods, demonstrating the flexibility of OpenShift Virtualization.
+
+Integrated Storage Solutions: Attached persistent block storage from OpenShift Data Foundation to virtual machines, providing durable and scalable storage for VM workloads.
+
+Implemented Storage Management: Created storage snapshots, configured different storage classes, and demonstrated advanced storage operations for virtual machines.
+
+Established Monitoring and Alerting: Set up comprehensive monitoring for VM resource usage, created custom monitoring scripts, and configured alerting rules for proactive management.
+
+Performed Advanced Operations: Implemented live migration capabilities, configured high availability settings, and demonstrated enterprise-grade VM management features.
+
+Why This Matters
+This lab demonstrates the power of converged infrastructure where traditional virtualization workloads can run alongside cloud-native applications on the same OpenShift platform. This approach provides several key benefits:
+
+Unified Management: Single platform for both VMs and containers
+Resource Efficiency: Better utilization of infrastructure resources
+Simplified Operations: Consistent tooling and processes
+Gradual Migration: Enables organizations to modernize applications at their own pace
+Cost Optimization: Reduces the need for separate virtualization infrastructure
+Real-World Applications
+The skills you've developed are directly applicable to:
+
+Hybrid Cloud Deployments: Running legacy applications as VMs while developing new cloud-native services
+Application Modernization: Gradually containerizing applications while maintaining VM-based dependencies
+Development Environments: Providing developers with both VM and container resources
+Disaster Recovery: Implementing backup and recovery strategies for mixed workloads
+Compliance Requirements: Meeting regulatory needs that may require specific VM configurations
+Next Steps
+To further enhance your virtualization and storage expertise:
+
+Explore VM Templates for standardized deployments
+Implement Network Policies for VM security
+Configure Backup and Restore procedures for VMs
+Set up Multi-tenancy with proper resource quotas
+Integrate with CI/CD pipelines for automated VM provisioning
+This lab has provided you with practical, hands-on experience in managing enterprise virtualization workloads using open-source technologies, preparing you for real-world hybrid cloud scenarios and the Enterprise Kubernetes Storage with Red Hat OpenShift Data Foundation certification path.
