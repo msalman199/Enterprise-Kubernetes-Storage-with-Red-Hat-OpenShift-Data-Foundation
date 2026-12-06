@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ceph-selinux-policy
+  namespace: openshift-storage
+data:
+  ceph-storage.te: |
+    policy_module(ceph_storage, 1.0)
+    
+    require {
+        type container_t;
+        type container_file_t;
+        type device_t;
+        type fixed_disk_device_t;
+        class blk_file { read write open ioctl };
+        class file { read write create unlink };
+        class dir { read write add_name remove_name };
+    }
+    
+    # Allow Ceph containers to access block devices
+    allow container_t fixed_disk_device_t:blk_file { read write open ioctl };
+    allow container_t device_t:blk_file { read write open ioctl };
+    
+    # Allow file operations for Ceph data
+    allow container_t container_file_t:file { read write create unlink };
+    allow container_t container_file_t:dir { read write add_name remove_name };

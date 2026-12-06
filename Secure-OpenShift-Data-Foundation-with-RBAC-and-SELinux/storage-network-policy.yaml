@@ -1,0 +1,58 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-isolation-policy
+  namespace: openshift-storage
+spec:
+  podSelector:
+    matchLabels:
+      app: rook-ceph-mon
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: openshift-storage
+    - podSelector:
+        matchLabels:
+          app: rook-ceph-osd
+    - podSelector:
+        matchLabels:
+          app: rook-ceph-mgr
+    ports:
+    - protocol: TCP
+      port: 6789
+    - protocol: TCP
+      port: 3300
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: openshift-storage
+    ports:
+    - protocol: TCP
+      port: 6800-7300
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-client-policy
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      app: secure-storage
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: openshift-storage
+    ports:
+    - protocol: TCP
+      port: 6789
+    - protocol: TCP
+      port: 6800-7300

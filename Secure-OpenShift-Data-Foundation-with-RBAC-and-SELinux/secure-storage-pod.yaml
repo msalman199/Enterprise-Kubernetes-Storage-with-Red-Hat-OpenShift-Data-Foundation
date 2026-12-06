@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: secure-storage-app
+  namespace: default
+  labels:
+    app: secure-storage
+spec:
+  serviceAccountName: storage-user-sa
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seLinuxOptions:
+      type: container_file_t
+      level: s0:c123,c456
+  containers:
+  - name: app
+    image: registry.redhat.io/ubi8/ubi:latest
+    command: ["/bin/sleep", "3600"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      runAsUser: 1001
+      capabilities:
+        drop:
+        - ALL
+      seLinuxOptions:
+        type: container_file_t
+        level: s0:c123,c456
+    volumeMounts:
+    - name: storage-volume
+      mountPath: /data
+    - name: tmp-volume
+      mountPath: /tmp
+  volumes:
+  - name: storage-volume
+    persistentVolumeClaim:
+      claimName: secure-storage-pvc
+  - name: tmp-volume
+    emptyDir: {}
