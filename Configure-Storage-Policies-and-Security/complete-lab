@@ -1,0 +1,493 @@
+Lab 16: Configure Storage Policies and Security
+Objectives
+By the end of this lab, students will be able to:
+
+Configure encryption for persistent volumes in Kubernetes
+Define and implement security policies for storage access control
+Apply Pod Security Standards and Network Policies for data protection
+Test and validate policy enforcement across different workloads
+Understand best practices for securing storage in enterprise Kubernetes environments
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes concepts (Pods, Services, Deployments)
+Familiarity with YAML configuration files
+Knowledge of Linux command line operations
+Understanding of storage concepts (PersistentVolumes, PersistentVolumeClaims)
+Basic knowledge of encryption concepts
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines with Kubernetes pre-installed. Simply click Start Lab to begin - no need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+Ubuntu 22.04 LTS with Kubernetes 1.28+
+kubectl command-line tool configured
+OpenEBS storage provisioner
+All necessary open-source tools pre-installed
+Task 1: Configure Encryption for Persistent Volumes
+Subtask 1.1: Set Up Encryption at Rest
+First, we'll configure encryption for our storage backend using OpenEBS with LUKS encryption.
+
+Verify the lab environment:
+# Check Kubernetes cluster status
+kubectl get nodes
+
+# Verify OpenEBS installation
+kubectl get pods -n openebs
+Create an encrypted storage class:
+# Create the encrypted storage class configuration
+cat > encrypted-storage-class.yaml << 'EOF'
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: openebs-encrypted
+  annotations:
+    openebs.io/cas-type: localpv
+    cas.openebs.io/config: |
+      - name: StorageType
+        value: "device"
+      - name: FSType
+        value: "ext4"
+      - name: LuksEncryption
+        value: "true"
+      - name: LuksKey
+        value: "my-secret-encryption-key-2024"
+provisioner: openebs.io/local
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+EOF
+
+# Apply the storage class
+kubectl apply -f encrypted-storage-class.yaml
+Verify the encrypted storage class:
+kubectl get storageclass openebs-encrypted -o yaml
+Subtask 1.2: Create Encrypted Persistent Volume Claims
+Create a PVC using the encrypted storage class:
+cat > encrypted-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: encrypted-data-pvc
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: openebs-encrypted
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+# Apply the PVC
+kubectl apply -f encrypted-pvc.yaml
+Check PVC status:
+kubectl get pvc encrypted-data-pvc
+kubectl describe pvc encrypted-data-pvc
+Subtask 1.3: Test Encrypted Storage with a Pod
+Create a test pod that uses the encrypted PVC:
+cat > encrypted-test-pod.yaml << 'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: encrypted-storage-test
+  namespace: default
+spec:
+  containers:
+  - name: test-container
+    image: ubuntu:22.04
+    command: ["/bin/bash"]
+    args: ["-c", "while true; do echo 'Testing encrypted storage' > /data/test.txt; sleep 30; done"]
+    volumeMounts:
+    - name: encrypted-volume
+      mountPath: /data
+  volumes:
+  - name: encrypted-volume
+    persistentVolumeClaim:
+      claimName: encrypted-data-pvc
+  restartPolicy: Always
+EOF
+
+# Deploy the test pod
+kubectl apply -f encrypted-test-pod.yaml
+Verify the pod is running and using encrypted storage:
+# Check pod status
+kubectl get pod encrypted-storage-test
+
+# Verify data is being written
+kubectl exec encrypted-storage-test -- cat /data/test.txt
+
+# Check the underlying storage encryption
+kubectl exec encrypted-storage-test -- df -h /data
+Task 2: Define and Apply Security Policies for Access Control
+Subtask 2.1: Implement Pod Security Standards
+Create a namespace with Pod Security Standards:
+# Create a secure namespace
+cat > secure-namespace.yaml << 'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: secure-storage
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+EOF
+
+kubectl apply -f secure-namespace.yaml
+Create a service account with limited permissions:
+cat > storage-service-account.yaml << 'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: storage-user
+  namespace: secure-storage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: secure-storage
+  name: storage-access-role
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list", "create"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: storage-access-binding
+  namespace: secure-storage
+subjects:
+- kind: ServiceAccount
+  name: storage-user
+  namespace: secure-storage
+roleRef:
+  kind: Role
+  name: storage-access-role
+  apiGroup: rbac.authorization.k8s.io
+EOF
+
+kubectl apply -f storage-service-account.yaml
+Subtask 2.2: Create Network Policies for Storage Access
+Implement network policies to control storage access:
+cat > storage-network-policy.yaml << 'EOF'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-access-policy
+  namespace: secure-storage
+spec:
+  podSelector:
+    matchLabels:
+      app: secure-storage-app
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          role: storage-client
+    ports:
+    - protocol: TCP
+      port: 8080
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: storage-backend
+    ports:
+    - protocol: TCP
+      port: 3306
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+EOF
+
+kubectl apply -f storage-network-policy.yaml
+Subtask 2.3: Configure Resource Quotas and Limits
+Create resource quotas for storage:
+cat > storage-resource-quota.yaml << 'EOF'
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: storage-quota
+  namespace: secure-storage
+spec:
+  hard:
+    requests.storage: "10Gi"
+    persistentvolumeclaims: "5"
+    pods: "10"
+    requests.cpu: "2"
+    requests.memory: "4Gi"
+    limits.cpu: "4"
+    limits.memory: "8Gi"
+EOF
+
+kubectl apply -f storage-resource-quota.yaml
+Create a LimitRange for pod resources:
+cat > storage-limit-range.yaml << 'EOF'
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: storage-limits
+  namespace: secure-storage
+spec:
+  limits:
+  - default:
+      cpu: "500m"
+      memory: "512Mi"
+    defaultRequest:
+      cpu: "100m"
+      memory: "128Mi"
+    type: Container
+  - default:
+      storage: "1Gi"
+    type: PersistentVolumeClaim
+EOF
+
+kubectl apply -f storage-limit-range.yaml
+Task 3: Test Policy Enforcement Across Workloads
+Subtask 3.1: Deploy Compliant Workloads
+Create a compliant application in the secure namespace:
+cat > compliant-app.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: compliant-pvc
+  namespace: secure-storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: openebs-encrypted
+  resources:
+    requests:
+      storage: 500Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compliant-app
+  namespace: secure-storage
+  labels:
+    app: secure-storage-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secure-storage-app
+  template:
+    metadata:
+      labels:
+        app: secure-storage-app
+        role: storage-client
+    spec:
+      serviceAccountName: storage-user
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 2000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: app-container
+        image: nginx:1.24-alpine
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "200m"
+            memory: "256Mi"
+        volumeMounts:
+        - name: data-volume
+          mountPath: /usr/share/nginx/html
+        - name: tmp-volume
+          mountPath: /tmp
+        - name: var-cache-volume
+          mountPath: /var/cache/nginx
+        - name: var-run-volume
+          mountPath: /var/run
+      volumes:
+      - name: data-volume
+        persistentVolumeClaim:
+          claimName: compliant-pvc
+      - name: tmp-volume
+        emptyDir: {}
+      - name: var-cache-volume
+        emptyDir: {}
+      - name: var-run-volume
+        emptyDir: {}
+EOF
+
+kubectl apply -f compliant-app.yaml
+Verify the compliant deployment:
+# Check deployment status
+kubectl get deployment compliant-app -n secure-storage
+
+# Check pod status
+kubectl get pods -n secure-storage -l app=secure-storage-app
+
+# Verify resource usage
+kubectl describe pod -n secure-storage -l app=secure-storage-app
+Subtask 3.2: Test Policy Violations
+Attempt to create a non-compliant pod:
+cat > non-compliant-pod.yaml << 'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: non-compliant-pod
+  namespace: secure-storage
+spec:
+  containers:
+  - name: privileged-container
+    image: ubuntu:22.04
+    command: ["/bin/bash", "-c", "sleep 3600"]
+    securityContext:
+      privileged: true
+      runAsUser: 0
+    resources:
+      requests:
+        cpu: "3"
+        memory: "6Gi"
+EOF
+
+# This should fail due to Pod Security Standards
+kubectl apply -f non-compliant-pod.yaml
+Test storage quota limits:
+cat > quota-test-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: large-pvc
+  namespace: secure-storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: openebs-encrypted
+  resources:
+    requests:
+      storage: 15Gi
+EOF
+
+# This should fail due to resource quota
+kubectl apply -f quota-test-pvc.yaml
+Subtask 3.3: Validate Security Policies
+Check resource quota usage:
+kubectl describe resourcequota storage-quota -n secure-storage
+Verify network policy enforcement:
+# Create a test pod to verify network isolation
+cat > network-test-pod.yaml << 'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: network-test
+  namespace: secure-storage
+  labels:
+    app: network-tester
+spec:
+  containers:
+  - name: test-container
+    image: busybox:1.35
+    command: ["/bin/sh", "-c", "sleep 3600"]
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+        - ALL
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits:
+        cpu: "100m"
+        memory: "128Mi"
+EOF
+
+kubectl apply -f network-test-pod.yaml
+
+# Test network connectivity (should be restricted)
+kubectl exec network-test -n secure-storage -- nslookup google.com
+Audit policy compliance:
+# Check all resources in the secure namespace
+kubectl get all,pvc,networkpolicy,resourcequota,limitrange -n secure-storage
+
+# Verify Pod Security Standards compliance
+kubectl get pods -n secure-storage -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.securityContext}{"\n"}{end}'
+Troubleshooting Tips
+Common Issues and Solutions
+PVC stuck in Pending state:
+
+Check if the storage class exists: kubectl get storageclass
+Verify node has available storage: kubectl describe node
+Check OpenEBS pod logs: kubectl logs -n openebs -l app=openebs-localpv-provisioner
+Pod Security Standards violations:
+
+Ensure runAsNonRoot: true is set
+Set appropriate securityContext with non-root user
+Drop all capabilities and set allowPrivilegeEscalation: false
+Resource quota exceeded:
+
+Check current usage: kubectl describe resourcequota -n secure-storage
+Reduce resource requests or increase quota limits
+Clean up unused resources
+Network policy blocking legitimate traffic:
+
+Verify pod labels match policy selectors
+Check ingress and egress rules
+Test connectivity with kubectl exec commands
+Validation Commands
+Use these commands to verify your lab completion:
+
+# Verify encrypted storage class
+kubectl get storageclass openebs-encrypted
+
+# Check secure namespace configuration
+kubectl get namespace secure-storage -o yaml | grep pod-security
+
+# Verify resource quotas and limits
+kubectl get resourcequota,limitrange -n secure-storage
+
+# Check network policies
+kubectl get networkpolicy -n secure-storage
+
+# Validate compliant workloads
+kubectl get pods -n secure-storage
+
+# Test encryption (check if LUKS is being used)
+kubectl get pv -o yaml | grep -i luks
+Conclusion
+In this lab, you have successfully:
+
+Configured encryption for persistent volumes using OpenEBS with LUKS encryption, ensuring data-at-rest protection
+Implemented comprehensive security policies including Pod Security Standards, RBAC, Network Policies, and Resource Quotas
+Tested policy enforcement by deploying both compliant and non-compliant workloads to validate security controls
+Why This Matters: In enterprise Kubernetes environments, storage security is critical for protecting sensitive data and maintaining compliance. The skills you've learned help ensure that:
+
+Data is encrypted both at rest and in transit
+Access to storage resources is properly controlled and audited
+Resource usage is monitored and limited to prevent abuse
+Network traffic to storage systems is restricted and secure
+These security measures are essential for meeting enterprise compliance requirements and protecting against data breaches. The combination of encryption, access controls, and policy enforcement creates multiple layers of security that work together to protect your organization's most valuable asset - its data.
+
+Next Steps: Consider exploring advanced topics like:
+
+Implementing storage backup and disaster recovery policies
+Setting up monitoring and alerting for storage security events
+Integrating with external key management systems for enhanced encryption
+Implementing data loss prevention (DLP) policies for sensitive workloads
