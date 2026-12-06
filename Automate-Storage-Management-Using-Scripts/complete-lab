@@ -1,0 +1,875 @@
+Lab 15: Automate Storage Management Using Scripts
+Objectives
+By the end of this lab, you will be able to:
+
+Create automation scripts to manage OpenShift Data Foundation storage resources
+Write Bash scripts to provision Persistent Volume Claims (PVCs) and allocate storage
+Automate snapshot creation and deletion processes
+Set up scheduled backups using cron jobs, with monitoring, alerting, and troubleshooting practices
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with Bash scripting fundamentals
+Knowledge of Kubernetes/OpenShift concepts (Pods, PVCs, StorageClasses)
+Understanding of OpenShift Data Foundation components
+Experience with YAML file structure and syntax
+Basic knowledge of cron job scheduling
+No additional packages need to be installed in your lab environment. The oc CLI, bash, cron, and standard text-processing utilities (grep, sed, awk) are already available. If you want to test optional YAML parsing with yq, you can install it with:
+
+sudo curl -L https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/bin/yq
+sudo chmod +x /usr/bin/yq
+This is optional â�� all scripts in this lab work with plain grep/sed/awk parsing so yq is not required.
+
+Lab Environment
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with OpenShift Data Foundation already installed. Simply click Start Lab to access your environment - no need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+OpenShift cluster with Data Foundation deployed
+Command-line tools (oc, kubectl, bash)
+Text editors (vim, nano)
+Pre-configured storage classes and operators
+Task 1: Write Bash Scripts to Provision PVCs and Allocate Storage
+Subtask 1.1: Create a Basic PVC Provisioning Script
+First, let's create a directory structure for our automation scripts and build a basic PVC provisioning script.
+
+Create the project directory structure:
+mkdir -p ~/storage-automation/{scripts,templates,logs,backups}
+cd ~/storage-automation
+Create a PVC template file:
+cat > templates/pvc-template.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: PLACEHOLDER_NAME
+  namespace: PLACEHOLDER_NAMESPACE
+  labels:
+    app: PLACEHOLDER_APP
+    created-by: automation-script
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: PLACEHOLDER_SIZE
+  storageClassName: PLACEHOLDER_STORAGECLASS
+EOF
+Create the PVC provisioning script:
+cat > scripts/provision-pvc.sh << 'EOF'
+#!/bin/bash
+
+# PVC Provisioning Script
+# Usage: ./provision-pvc.sh <name> <namespace> <size> <app-label> [storage-class]
+
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+DEFAULT_STORAGE_CLASS="ocs-storagecluster-ceph-rbd"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATE_DIR="${SCRIPT_DIR}/../templates"
+LOG_DIR="${SCRIPT_DIR}/../logs"
+
+print_status() {
+    local color=$1
+    local message=$2
+    echo -e "${color}[$(date '+%Y-%m-%d %H:%M:%S')] ${message}${NC}"
+}
+
+log_message() {
+    local message=$1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" >> "${LOG_DIR}/pvc-provisioning.log"
+}
+
+validate_inputs() {
+    if [[ -z "$PVC_NAME" || -z "$NAMESPACE" || -z "$SIZE" || -z "$APP_LABEL" ]]; then
+        print_status $RED "Error: Missing required parameters"
+        echo "Usage: $0 <name> <namespace> <size> <app-label> [storage-class]"
+        echo "Example: $0 my-app-data default 10Gi web-app"
+        exit 1
+    fi
+
+    if [[ ! "$SIZE" =~ ^[0-9]+[GMK]i?$ ]]; then
+        print_status $RED "Error: Invalid size format. Use format like 10Gi, 500Mi, etc."
+        exit 1
+    fi
+}
+
+check_namespace() {
+    if ! oc get namespace "$NAMESPACE" &>/dev/null; then
+        print_status $YELLOW "Namespace '$NAMESPACE' does not exist. Creating..."
+        oc create namespace "$NAMESPACE"
+        log_message "Created namespace: $NAMESPACE"
+    fi
+}
+
+check_pvc_exists() {
+    if oc get pvc "$PVC_NAME" -n "$NAMESPACE" &>/dev/null; then
+        print_status $RED "Error: PVC '$PVC_NAME' already exists in namespace '$NAMESPACE'"
+        exit 1
+    fi
+}
+
+create_pvc() {
+    local temp_file=$(mktemp)
+
+    sed -e "s/PLACEHOLDER_NAME/$PVC_NAME/g" \
+        -e "s/PLACEHOLDER_NAMESPACE/$NAMESPACE/g" \
+        -e "s/PLACEHOLDER_SIZE/$SIZE/g" \
+        -e "s/PLACEHOLDER_APP/$APP_LABEL/g" \
+        -e "s/PLACEHOLDER_STORAGECLASS/$STORAGE_CLASS/g" \
+        "$TEMPLATE_DIR/pvc-template.yaml" > "$temp_file"
+
+    if oc apply -f "$temp_file"; then
+        print_status $GREEN "Successfully created PVC: $PVC_NAME"
+        log_message "Created PVC: $PVC_NAME in namespace: $NAMESPACE with size: $SIZE"
+    else
+        print_status $RED "Failed to create PVC: $PVC_NAME"
+        log_message "Failed to create PVC: $PVC_NAME"
+        rm -f "$temp_file"
+        exit 1
+    fi
+
+    rm -f "$temp_file"
+}
+
+wait_for_binding() {
+    print_status $YELLOW "Waiting for PVC to be bound..."
+    local timeout=300
+    local elapsed=0
+
+    while [[ $elapsed -lt $timeout ]]; do
+        local status=$(oc get pvc "$PVC_NAME" -n "$NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
+
+        if [[ "$status" == "Bound" ]]; then
+            print_status $GREEN "PVC successfully bound!"
+            log_message "PVC $PVC_NAME bound successfully"
+            return 0
+        elif [[ "$status" == "Pending" ]]; then
+            print_status $YELLOW "PVC still pending... (${elapsed}s elapsed)"
+        else
+            print_status $RED "PVC in unexpected state: $status"
+        fi
+
+        sleep 10
+        elapsed=$((elapsed + 10))
+    done
+
+    print_status $RED "Timeout waiting for PVC to be bound"
+    log_message "Timeout waiting for PVC $PVC_NAME to be bound"
+    return 1
+}
+
+main() {
+    PVC_NAME=$1
+    NAMESPACE=$2
+    SIZE=$3
+    APP_LABEL=$4
+    STORAGE_CLASS=${5:-$DEFAULT_STORAGE_CLASS}
+
+    mkdir -p "$LOG_DIR"
+
+    print_status $YELLOW "Starting PVC provisioning process..."
+    log_message "Starting PVC provisioning: $PVC_NAME"
+
+    validate_inputs
+    check_namespace
+    check_pvc_exists
+    create_pvc
+    wait_for_binding
+
+    print_status $GREEN "PVC provisioning completed successfully!"
+
+    echo ""
+    print_status $GREEN "PVC Details:"
+    oc get pvc "$PVC_NAME" -n "$NAMESPACE" -o wide
+}
+
+main "$@"
+EOF
+Make the script executable:
+chmod +x scripts/provision-pvc.sh
+Subtask 1.2: Test the PVC Provisioning Script
+Test the single PVC provisioning script:
+cd ~/storage-automation
+./scripts/provision-pvc.sh test-pvc default 5Gi test-app
+Verify the PVC was created:
+oc get pvc test-pvc -n default
+oc describe pvc test-pvc -n default
+Deliverable for Task 1: A working provision-pvc.sh script under ~/storage-automation/scripts/, along with a bound PVC named test-pvc in the default namespace. Expected result: oc get pvc test-pvc -n default shows STATUS = Bound, and ~/storage-automation/logs/pvc-provisioning.log contains a "Created PVC" entry.
+
+Task 2: Automate Snapshot Creation and Deletion
+Subtask 2.1: Create Volume Snapshot Scripts
+Create a volume snapshot template:
+cat > templates/snapshot-template.yaml << 'EOF'
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: PLACEHOLDER_SNAPSHOT_NAME
+  namespace: PLACEHOLDER_NAMESPACE
+  labels:
+    app: PLACEHOLDER_APP
+    created-by: automation-script
+    backup-type: PLACEHOLDER_BACKUP_TYPE
+spec:
+  source:
+    persistentVolumeClaimName: PLACEHOLDER_PVC_NAME
+  volumeSnapshotClassName: PLACEHOLDER_SNAPSHOT_CLASS
+EOF
+Create the snapshot creation script:
+cat > scripts/create-snapshot.sh << 'EOF'
+#!/bin/bash
+
+# Volume Snapshot Creation Script
+# Usage: ./create-snapshot.sh <pvc-name> <namespace> [backup-type] [snapshot-class]
+
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+DEFAULT_SNAPSHOT_CLASS="ocs-storagecluster-rbdplugin-snapclass"
+DEFAULT_BACKUP_TYPE="manual"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATE_DIR="${SCRIPT_DIR}/../templates"
+LOG_DIR="${SCRIPT_DIR}/../logs"
+
+print_status() {
+    local color=$1
+    local message=$2
+    echo -e "${color}[$(date '+%Y-%m-%d %H:%M:%S')] ${message}${NC}"
+}
+
+log_message() {
+    local message=$1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" >> "${LOG_DIR}/snapshot-operations.log"
+}
+
+validate_inputs() {
+    if [[ -z "$PVC_NAME" || -z "$NAMESPACE" ]]; then
+        print_status $RED "Error: Missing required parameters"
+        echo "Usage: $0 <pvc-name> <namespace> [backup-type] [snapshot-class]"
+        exit 1
+    fi
+}
+
+check_pvc_exists() {
+    if ! oc get pvc "$PVC_NAME" -n "$NAMESPACE" &>/dev/null; then
+        print_status $RED "Error: PVC '$PVC_NAME' does not exist in namespace '$NAMESPACE'"
+        exit 1
+    fi
+
+    local pvc_status=$(oc get pvc "$PVC_NAME" -n "$NAMESPACE" -o jsonpath='{.status.phase}')
+    if [[ "$pvc_status" != "Bound" ]]; then
+        print_status $RED "Error: PVC '$PVC_NAME' is not bound (status: $pvc_status)"
+        exit 1
+    fi
+}
+
+generate_snapshot_name() {
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    SNAPSHOT_NAME="${PVC_NAME}-${BACKUP_TYPE}-${timestamp}"
+}
+
+get_app_label() {
+    APP_LABEL=$(oc get pvc "$PVC_NAME" -n "$NAMESPACE" -o jsonpath='{.metadata.labels.app}' 2>/dev/null || echo "unknown")
+}
+
+create_snapshot() {
+    local temp_file=$(mktemp)
+
+    sed -e "s/PLACEHOLDER_SNAPSHOT_NAME/$SNAPSHOT_NAME/g" \
+        -e "s/PLACEHOLDER_NAMESPACE/$NAMESPACE/g" \
+        -e "s/PLACEHOLDER_PVC_NAME/$PVC_NAME/g" \
+        -e "s/PLACEHOLDER_APP/$APP_LABEL/g" \
+        -e "s/PLACEHOLDER_BACKUP_TYPE/$BACKUP_TYPE/g" \
+        -e "s/PLACEHOLDER_SNAPSHOT_CLASS/$SNAPSHOT_CLASS/g" \
+        "$TEMPLATE_DIR/snapshot-template.yaml" > "$temp_file"
+
+    if oc apply -f "$temp_file"; then
+        print_status $GREEN "Successfully created snapshot: $SNAPSHOT_NAME"
+        log_message "Created snapshot: $SNAPSHOT_NAME for PVC: $PVC_NAME"
+    else
+        print_status $RED "Failed to create snapshot: $SNAPSHOT_NAME"
+        log_message "Failed to create snapshot: $SNAPSHOT_NAME"
+        rm -f "$temp_file"
+        exit 1
+    fi
+
+    rm -f "$temp_file"
+}
+
+wait_for_snapshot_ready() {
+    print_status $YELLOW "Waiting for snapshot to be ready..."
+    local timeout=300
+    local elapsed=0
+
+    while [[ $elapsed -lt $timeout ]]; do
+        local ready_status=$(oc get volumesnapshot "$SNAPSHOT_NAME" -n "$NAMESPACE" -o jsonpath='{.status.readyToUse}' 2>/dev/null || echo "false")
+
+        if [[ "$ready_status" == "true" ]]; then
+            print_status $GREEN "Snapshot is ready to use!"
+            log_message "Snapshot $SNAPSHOT_NAME is ready"
+            return 0
+        else
+            print_status $YELLOW "Snapshot not ready yet... (${elapsed}s elapsed)"
+        fi
+
+        sleep 10
+        elapsed=$((elapsed + 10))
+    done
+
+    print_status $RED "Timeout waiting for snapshot to be ready"
+    log_message "Timeout waiting for snapshot $SNAPSHOT_NAME to be ready"
+    return 1
+}
+
+main() {
+    PVC_NAME=$1
+    NAMESPACE=$2
+    BACKUP_TYPE=${3:-$DEFAULT_BACKUP_TYPE}
+    SNAPSHOT_CLASS=${4:-$DEFAULT_SNAPSHOT_CLASS}
+
+    mkdir -p "$LOG_DIR"
+
+    print_status $YELLOW "Starting snapshot creation process..."
+    log_message "Starting snapshot creation for PVC: $PVC_NAME"
+
+    validate_inputs
+    check_pvc_exists
+    generate_snapshot_name
+    get_app_label
+    create_snapshot
+    wait_for_snapshot_ready
+
+    print_status $GREEN "Snapshot creation completed successfully!"
+
+    echo ""
+    print_status $GREEN "Snapshot Details:"
+    oc get volumesnapshot "$SNAPSHOT_NAME" -n "$NAMESPACE" -o wide
+
+    echo "$SNAPSHOT_NAME:$NAMESPACE:$(date):$BACKUP_TYPE" >> "${LOG_DIR}/created-snapshots.log"
+}
+
+main "$@"
+EOF
+Make the snapshot script executable:
+chmod +x scripts/create-snapshot.sh
+Subtask 2.2: Create a Snapshot Cleanup Script
+Create a cleanup script that removes snapshots older than a retention period:
+cat > scripts/cleanup-snapshots.sh << 'EOF'
+#!/bin/bash
+
+# Snapshot Cleanup Script
+# Usage: ./cleanup-snapshots.sh <retention-days> [namespace] [backup-type]
+
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${SCRIPT_DIR}/../logs"
+
+print_status() {
+    local color=$1
+    local message=$2
+    echo -e "${color}[$(date '+%Y-%m-%d %H:%M:%S')] ${message}${NC}"
+}
+
+log_message() {
+    local message=$1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" >> "${LOG_DIR}/snapshot-cleanup.log"
+}
+
+validate_inputs() {
+    if [[ -z "$RETENTION_DAYS" ]]; then
+        print_status $RED "Error: Retention days parameter required"
+        echo "Usage: $0 <retention-days> [namespace] [backup-type]"
+        exit 1
+    fi
+
+    if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+        print_status $RED "Error: Retention days must be a positive integer"
+        exit 1
+    fi
+}
+
+calculate_cutoff_date() {
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        CUTOFF_DATE=$(date -v-${RETENTION_DAYS}d +%Y-%m-%d)
+    else
+        CUTOFF_DATE=$(date -d "${RETENTION_DAYS} days ago" +%Y-%m-%d)
+    fi
+}
+
+get_snapshots_to_delete() {
+    local namespace_filter=""
+    local label_filter=""
+
+    if [[ -n "$NAMESPACE" ]]; then
+        namespace_filter="-n $NAMESPACE"
+    else
+        namespace_filter="--all-namespaces"
+    fi
+
+    if [[ -n "$BACKUP_TYPE" ]]; then
+        label_filter="-l backup-type=$BACKUP_TYPE"
+    fi
+
+    oc get volumesnapshot $namespace_filter $label_filter -l created-by=automation-script \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.namespace}{"\t"}{.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null || true
+}
+
+should_delete_snapshot() {
+    local creation_date=$1
+    local snapshot_date=$(echo "$creation_date" | cut -d'T' -f1)
+
+    if [[ "$snapshot_date" < "$CUTOFF_DATE" ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+delete_snapshot() {
+    local snapshot_name=$1
+    local namespace=$2
+
+    if oc delete volumesnapshot "$snapshot_name" -n "$namespace" &>/dev/null; then
+        print_status $GREEN "Deleted snapshot: $snapshot_name (namespace: $namespace)"
+        log_message "Deleted snapshot: $snapshot_name in namespace: $namespace"
+        return 0
+    else
+        print_status $RED "Failed to delete snapshot: $snapshot_name (namespace: $namespace)"
+        log_message "Failed to delete snapshot: $snapshot_name in namespace: $namespace"
+        return 1
+    fi
+}
+
+main() {
+    RETENTION_DAYS=$1
+    NAMESPACE=$2
+    BACKUP_TYPE=$3
+
+    mkdir -p "$LOG_DIR"
+
+    print_status $YELLOW "Starting snapshot cleanup process..."
+    log_message "Starting snapshot cleanup with retention: $RETENTION_DAYS days"
+
+    validate_inputs
+    calculate_cutoff_date
+
+    print_status $BLUE "Cutoff date: $CUTOFF_DATE (snapshots older than this will be deleted)"
+
+    local deleted_count=0
+    local kept_count=0
+    local failed_count=0
+
+    while IFS=$'\t' read -r snapshot_name snapshot_namespace creation_timestamp; do
+        if [[ -n "$snapshot_name" ]]; then
+            if should_delete_snapshot "$creation_timestamp"; then
+                print_status $YELLOW "Deleting old snapshot: $snapshot_name (created: $creation_timestamp)"
+                if delete_snapshot "$snapshot_name" "$snapshot_namespace"; then
+                    ((deleted_count++))
+                else
+                    ((failed_count++))
+                fi
+            else
+                print_status $BLUE "Keeping recent snapshot: $snapshot_name (created: $creation_timestamp)"
+                ((kept_count++))
+            fi
+        fi
+    done < <(get_snapshots_to_delete)
+
+    print_status $GREEN "Snapshot cleanup completed!"
+    print_status $GREEN "Deleted: $deleted_count"
+    print_status $BLUE "Kept: $kept_count"
+    if [[ $failed_count -gt 0 ]]; then
+        print_status $RED "Failed: $failed_count"
+    fi
+
+    log_message "Cleanup completed. Deleted: $deleted_count, Kept: $kept_count, Failed: $failed_count"
+}
+
+main "$@"
+EOF
+Make the cleanup script executable:
+chmod +x scripts/cleanup-snapshots.sh
+Subtask 2.3: Test Snapshot Operations
+Create a test snapshot:
+cd ~/storage-automation
+./scripts/create-snapshot.sh test-pvc default daily
+Verify the snapshot was created:
+oc get volumesnapshot -n default
+Test snapshot cleanup with a zero-day retention (deletes everything created by the script):
+./scripts/cleanup-snapshots.sh 0 default daily
+Deliverable for Task 2: Working create-snapshot.sh and cleanup-snapshots.sh scripts. Expected result: oc get volumesnapshot -n default shows a snapshot with READYTOUSE = true before cleanup, and the logs/snapshot-cleanup.log file shows a "Deleted" entry after running the cleanup script with 0 retention days.
+
+Task 3: Set Up Scheduled Backups Using Cron, Monitoring, and Troubleshooting
+Subtask 3.1: Create a Comprehensive Backup Script
+Create the backup configuration file that the backup script will read:
+mkdir -p ~/storage-automation/templates
+cat > ~/storage-automation/templates/backup-config.yaml << 'EOF'
+# Backup Configuration
+retention_days: 7
+notification_enabled: true
+
+# PVCs to backup - format: name,namespace,backup_type (one per line)
+pvcs_to_backup:
+  - test-pvc,default,daily
+  - web-app-data,web-apps,daily
+  - database-storage,databases,critical
+EOF
+Create the comprehensive backup script. This script reads the configuration file, loops through each listed PVC, and calls create-snapshot.sh for each one, then runs cleanup based on the configured retention:
+cat > scripts/backup-storage.sh << 'EOF'
+#!/bin/bash
+
+# Comprehensive Storage Backup Script
+# Usage: ./backup-storage.sh [config-file]
+
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${SCRIPT_DIR}/../logs"
+BACKUP_DIR="${SCRIPT_DIR}/../backups"
+CONFIG_FILE="${1:-${SCRIPT_DIR}/../templates/backup-config.yaml}"
+
+print_status() {
+    local color=$1
+    local message=$2
+    echo -e "${color}[$(date '+%Y-%m-%d %H:%M:%S')] ${message}${NC}"
+}
+
+log_message() {
+    local message=$1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $message" >> "${LOG_DIR}/backup-operations.log"
+}
+
+send_notification() {
+    local status=$1
+    local message=$2
+    log_message "NOTIFICATION [$status]: $message"
+    # Integration point: forward to Slack/email/Alertmanager webhook here, e.g.:
+    # curl -s -X POST -H 'Content-type: application/json' \
+    #   --data "{\"text\":\"[$status] $message\"}" "$SLACK_WEBHOOK_URL"
+}
+
+create_default_config() {
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        print_status $YELLOW "Configuration file not found. Creating default configuration..."
+        mkdir -p "$(dirname "$CONFIG_FILE")"
+        cat > "$CONFIG_FILE" << 'EOFCONFIG'
+retention_days: 7
+notification_enabled: true
+
+pvcs_to_backup:
+  - test-pvc,default,daily
+EOFCONFIG
+        print_status $GREEN "Default configuration created at: $CONFIG_FILE"
+    fi
+}
+
+parse_backup_config() {
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        print_status $RED "Error: Configuration file not found: $CONFIG_FILE"
+        exit 1
+    fi
+
+    RETENTION_DAYS=$(grep "^retention_days:" "$CONFIG_FILE" | awk '{print $2}')
+    RETENTION_DAYS=${RETENTION_DAYS:-7}
+
+    NOTIFICATION_ENABLED=$(grep "^notification_enabled:" "$CONFIG_FILE" | awk '{print $2}')
+    NOTIFICATION_ENABLED=${NOTIFICATION_ENABLED:-true}
+}
+
+# Parses the "pvcs_to_backup" list. Each entry is a line like:
+#   - test-pvc,default,daily
+# This function extracts name, namespace, and backup_type and stores
+# them as newline-separated "name,namespace,backup_type" records in PVC_LIST.
+get_pvcs_to_backup() {
+    PVC_LIST=$(sed -n '/^pvcs_to_backup:/,$p' "$CONFIG_FILE" | \
+        grep -E '^\s*-\s*[A-Za-z0-9_.-]+,[A-Za-z0-9_.-]+,[A-Za-z0-9_.-]+' | \
+        sed -e 's/^\s*-\s*//' -e 's/\s*$//')
+
+    if [[ -z "$PVC_LIST" ]]; then
+        print_status $RED "Error: No PVC entries found in configuration file"
+        exit 1
+    fi
+}
+
+# Backs up a single PVC by creating a snapshot via create-snapshot.sh
+backup_single_pvc() {
+    local name=$1
+    local namespace=$2
+    local backup_type=$3
+
+    print_status $BLUE "Backing up PVC: $name (namespace: $namespace, type: $backup_type)"
+
+    if "${SCRIPT_DIR}/create-snapshot.sh" "$name" "$namespace" "$backup_type"; then
+        print_status $GREEN "Backup succeeded for: $name"
+        log_message "Backup succeeded for PVC: $name in namespace: $namespace"
+        return 0
+    else
+        print_status $RED "Backup failed for: $name"
+        log_message "Backup failed for PVC: $name in namespace: $namespace"
+        send_notification "FAILURE" "Backup failed for PVC $name in namespace $namespace"
+        return 1
+    fi
+}
+
+# Runs the cleanup script for each unique namespace/backup_type combination
+run_retention_cleanup() {
+    print_status $YELLOW "Applying retention policy (${RETENTION_DAYS} days)..."
+
+    local seen_combos=""
+    while IFS=',' read -r name namespace backup_type; do
+        local combo="${namespace}:${backup_type}"
+        if [[ "$seen_combos" != *"$combo"* ]]; then
+            seen_combos="${seen_combos} ${combo}"
+            "${SCRIPT_DIR}/cleanup-snapshots.sh" "$RETENTION_DAYS" "$namespace" "$backup_type" || true
+        fi
+    done <<< "$PVC_LIST"
+}
+
+main() {
+    mkdir -p "$LOG_DIR" "$BACKUP_DIR"
+
+    print_status $YELLOW "Starting scheduled backup process..."
+    log_message "Starting backup run using config: $CONFIG_FILE"
+
+    create_default_config
+    parse_backup_config
+    get_pvcs_to_backup
+
+    local success_count=0
+    local failure_count=0
+
+    while IFS=',' read -r name namespace backup_type; do
+        if [[ -n "$name" ]]; then
+            if backup_single_pvc "$name" "$namespace" "$backup_type"; then
+                ((success_count++))
+            else
+                ((failure_count++))
+            fi
+        fi
+    done <<< "$PVC_LIST"
+
+    run_retention_cleanup
+
+    print_status $GREEN "Backup run completed!"
+    print_status $GREEN "Successful: $success_count"
+    print_status $RED "Failed: $failure_count"
+
+    log_message "Backup run completed. Success: $success_count, Failed: $failure_count"
+
+    if [[ "$NOTIFICATION_ENABLED" == "true" ]]; then
+        send_notification "SUMMARY" "Backup run finished: $success_count succeeded, $failure_count failed"
+    fi
+
+    if [[ $failure_count -gt 0 ]]; then
+        exit 1
+    fi
+}
+
+main "$@"
+EOF
+Make the backup script executable:
+chmod +x scripts/backup-storage.sh
+Test the backup script manually:
+cd ~/storage-automation
+./scripts/backup-storage.sh templates/backup-config.yaml
+Expected result: the script prints a status line for each PVC listed in backup-config.yaml, creates a snapshot for each reachable PVC, applies retention cleanup, and ends with a "Backup run completed!" summary. Check logs/backup-operations.log to confirm entries were written.
+
+Subtask 3.2: Schedule the Backup Script with Cron
+Create a wrapper script for cron so environment variables and paths are set correctly when cron runs the job:
+cat > scripts/cron-backup-wrapper.sh << 'EOF'
+#!/bin/bash
+
+# Cron wrapper for backup-storage.sh
+STORAGE_AUTOMATION_HOME="$HOME/storage-automation"
+export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+
+cd "$STORAGE_AUTOMATION_HOME" || exit 1
+./scripts/backup-storage.sh templates/backup-config.yaml >> logs/cron-backup.log 2>&1
+EOF
+chmod +x scripts/cron-backup-wrapper.sh
+Install a cron job that runs the backup every day at 2:00 AM:
+( crontab -l 2>/dev/null; echo "0 2 * * * $HOME/storage-automation/scripts/cron-backup-wrapper.sh" ) | crontab -
+Verify the cron job was registered:
+crontab -l | grep cron-backup-wrapper
+Test the cron entry immediately without waiting for 2 AM by invoking the wrapper directly:
+~/storage-automation/scripts/cron-backup-wrapper.sh
+tail -n 20 ~/storage-automation/logs/cron-backup.log
+Deliverable for Task 3 (part 1): A registered crontab entry (visible via crontab -l) plus a successful manual run of cron-backup-wrapper.sh that appends output to logs/cron-backup.log.
+
+Subtask 3.3: Implement Monitoring and Alerting
+Create a monitoring script that checks PVC usage, snapshot health, and recent backup failures, then reports issues:
+cat > scripts/monitor-storage.sh << 'EOF'
+#!/bin/bash
+
+# Storage Monitoring and Alerting Script
+# Usage: ./monitor-storage.sh [namespace]
+
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${SCRIPT_DIR}/../logs"
+NAMESPACE_FILTER="${1:-}"
+ALERT_THRESHOLD_PERCENT=80
+
+print_status() {
+    local color=$1
+    local message=$2
+    echo -e "${color}[$(date '+%Y-%m-%d %H:%M:%S')] ${message}${NC}"
+}
+
+log_alert() {
+    local message=$1
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ALERT: $message" >> "${LOG_DIR}/storage-alerts.log"
+}
+
+# Check PVCs stuck in Pending for longer than acceptable
+check_pending_pvcs() {
+    print_status $YELLOW "Checking for PVCs stuck in Pending state..."
+    local ns_arg="--all-namespaces"
+    [[ -n "$NAMESPACE_FILTER" ]] && ns_arg="-n $NAMESPACE_FILTER"
+
+    local pending_pvcs
+    pending_pvcs=$(oc get pvc $ns_arg --field-selector=status.phase=Pending \
+        -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+
+    if [[ -n "$pending_pvcs" ]]; then
+        print_status $RED "Found PVCs in Pending state:"
+        echo "$pending_pvcs"
+        log_alert "PVCs stuck in Pending: $(echo "$pending_pvcs" | tr '\n' ' ')"
+    else
+        print_status $GREEN "No PVCs stuck in Pending."
+    fi
+}
+
+# Check for failed or not-ready VolumeSnapshots
+check_snapshot_health() {
+    print_status $YELLOW "Checking VolumeSnapshot health..."
+    local ns_arg="--all-namespaces"
+    [[ -n "$NAMESPACE_FILTER" ]] && ns_arg="-n $NAMESPACE_FILTER"
+
+    local not_ready
+    not_ready=$(oc get volumesnapshot $ns_arg -l created-by=automation-script \
+        -o jsonpath='{range .items[?(@.status.readyToUse!=true)]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+
+    if [[ -n "$not_ready" ]]; then
+        print_status $RED "Found VolumeSnapshots not ready:"
+        echo "$not_ready"
+        log_alert "Snapshots not ready: $(echo "$not_ready" | tr '\n' ' ')"
+    else
+        print_status $GREEN "All automation-created snapshots are ready."
+    fi
+}
+
+# Check the most recent backup-operations.log entries for failures
+check_recent_backup_failures() {
+    print_status $YELLOW "Checking recent backup log for failures..."
+    local log_file="${LOG_DIR}/backup-operations.log"
+
+    if [[ -f "$log_file" ]]; then
+        local failures
+        failures=$(tail -n 100 "$log_file" | grep -c "Backup failed" || true)
+        if [[ "$failures" -gt 0 ]]; then
+            print_status $RED "Found $failures recent backup failure(s) in log"
+            log_alert "$failures recent backup failure(s) detected in backup-operations.log"
+        else
+            print_status $GREEN "No recent backup failures found."
+        fi
+    else
+        print_status $YELLOW "No backup log found yet at $log_file"
+    fi
+}
+
+# Check PVC capacity usage where metrics are available via oc describe
+check_pvc_capacity() {
+    print_status $YELLOW "Checking PVC capacity requests vs storage class limits (informational)..."
+    local ns_arg="--all-namespaces"
+    [[ -n "$NAMESPACE_FILTER" ]] && ns_arg="-n $NAMESPACE_FILTER"
+
+    oc get pvc $ns_arg -l created-by=automation-script \
+        -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,CAPACITY:.status.capacity.storage,STATUS:.status.phase" 2>/dev/null || true
+}
+
+main() {
+    mkdir -p "$LOG_DIR"
+    print_status $YELLOW "Starting storage monitoring sweep..."
+
+    check_pending_pvcs
+    check_snapshot_health
+    check_recent_backup_failures
+    check_pvc_capacity
+
+    print_status $GREEN "Monitoring sweep completed. See ${LOG_DIR}/storage-alerts.log for any alerts."
+}
+
+main "$@"
+EOF
+chmod +x scripts/monitor-storage.sh
+Run the monitoring script:
+./scripts/monitor-storage.sh
+Schedule monitoring to run every 15 minutes via cron:
+( crontab -l 2>/dev/null; echo "*/15 * * * * $HOME/storage-automation/scripts/monitor-storage.sh >> $HOME/storage-automation/logs/monitor-cron.log 2>&1" ) | crontab -
+crontab -l | grep monitor-storage
+Optional: forward alerts to OpenShift monitoring / Alertmanager. If your cluster has user workload monitoring enabled, you can expose alert counts as a simple metric a ServiceMonitor can scrape, or push directly to an Alertmanager webhook by adding a curl call inside log_alert(). For this lab, confirming that alerts are correctly written to logs/storage-alerts.log is sufficient evidence that the alerting hook works; wiring it to a specific Alertmanager receiver would be a cluster-specific follow-up.
+Deliverable for Task 3 (part 2): A working monitor-storage.sh script producing console output for four checks (pending PVCs, snapshot health, recent backup failures, PVC capacity), a cron entry running it every 15 minutes, and a logs/storage-alerts.log file that is created (even if empty) after the first run.
+
+Subtask 3.4: Troubleshooting Common Issues
+Use the table below to diagnose the most frequent problems encountered while running these automation scripts.
+
+PVC stuck in Pending
+
+Symptom: oc get pvc shows STATUS = Pending indefinitely, and wait_for_binding in provision-pvc.sh times out.
+Diagnosis: run oc describe pvc <name> -n <namespace> and check the Events section for messages about the storage class provisioner, insufficient capacity, or no matching PersistentVolume.
+Snapshot creation fails or never becomes ready
+
+Symptom: create-snapshot.sh times out in wait_for_snapshot_ready, or oc get volumesnapshot shows READYTOUSE = false.
+Diagnosis: run oc describe volumesnapshot <name> -n <namespace> and check whether VolumeSnapshotClassName matches an existing VolumeSnapshotClass, and confirm the CSI driver supports snapshots for that storage class.
+Backup script reports "No PVC entries found in configuration file"
+
+Symptom: backup-storage.sh exits immediately with this error even though backup-config.yaml looks populated.
+Diagnosis: check that each line under pvcs_to_backup: follows the exact name,namespace,backup_type comma-separated format with no extra spaces before the comma; run the get_pvcs_to_backup parsing command manually (the sed/grep pipeline) to see what it extracts.
+Cron job never runs or produces no log output
+
+Symptom: crontab -l shows the entry, but logs/cron-backup.log is never created or updated.
+Diagnosis: check /var/log/cron or journalctl -u crond for execution errors, and confirm the wrapper script uses absolute paths and an explicit KUBECONFIG, since cron runs with a minimal environment.
+Permission errors when running oc commands from a script
+
+Symptom: scripts fail with Error from server (Forbidden) messages.
+Diagnosis: run oc whoami and oc auth can-i create pvc -n <namespace> to confirm the service account or user context under which the script executes has sufficient RBAC permissions in the target namespace.
+Deliverable for Task 3 (part 3): A short written note (add it as a comment block at the top of backup-storage.sh or in a TROUBLESHOOTING.md file in the project root) listing which of the five scenarios above you were able to reproduce or verify in your environment, and the exact oc describe or oc auth can-i command you used to diagnose it.
+
+Expected Outcomes
+A complete ~/storage-automation project containing working scripts for PVC provisioning, snapshot lifecycle management, and scheduled backups
+A registered cron job that runs backups daily and a second cron job that runs monitoring checks every 15 minutes, both writing to dedicated log files
+Familiarity with diagnosing the most common OpenShift Data Foundation storage automation failures using oc describe and oc auth can-i
+Troubleshooting
+Symptom: provision-pvc.sh exits with "Invalid size format" even though you passed a value like 10G. Diagnostic hint: check the regex in validate_inputs â�� it requires a Gi, Mi, or Ki suffix (Kubernetes quantity format), not a bare G/M/K.
+Symptom: bulk/backup scripts silently skip PVC entries. Diagnostic hint: print $PVC_LIST right after get_pvcs_to_backup runs to confirm the parsing produced the expected name,namespace,backup_type lines, since stray whitespace or tabs in the YAML file will break the sed/grep pattern.
+Conclusion
+In this lab, you built a complete storage automation toolkit for OpenShift Data Foundation, starting with Bash scripts to provision and validate PVCs, then extending to automated snapshot creation and retention-based cleanup, and finally assembling a configuration-driven backup workflow scheduled with cron. Along the way you added a monitoring script that checks PVC health, snapshot readiness, and recent backup failures, and you practiced diagnosing common failure modes such as PVCs stuck in Pending, snapshots that never become ready, and permission or cron environment issues. You now have a reusable pattern â�� template plus wrapper script plus log-driven status checks â�� that can be extended with real Slack or Alertmanager integrations, multi-cluster support, or off-cluster backup targets as a next step in production hardening.

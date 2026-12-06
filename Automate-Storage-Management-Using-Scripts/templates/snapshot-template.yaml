@@ -1,0 +1,13 @@
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: PLACEHOLDER_SNAPSHOT_NAME
+  namespace: PLACEHOLDER_NAMESPACE
+  labels:
+    app: PLACEHOLDER_APP
+    created-by: automation-script
+    backup-type: PLACEHOLDER_BACKUP_TYPE
+spec:
+  source:
+    persistentVolumeClaimName: PLACEHOLDER_PVC_NAME
+  volumeSnapshotClassName: PLACEHOLDER_SNAPSHOT_CLASS

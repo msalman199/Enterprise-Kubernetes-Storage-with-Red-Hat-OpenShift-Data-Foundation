@@ -1,0 +1,6 @@
+[2026-12-06 03:42:28] Starting backup run using config: templates/backup-config.yaml
+[2026-12-06 03:42:28] Backup failed for PVC: test-pvc in namespace: default
+[2026-12-06 03:42:28] NOTIFICATION [FAILURE]: Backup failed for PVC test-pvc in namespace default
+[2026-12-06 03:43:03] Starting backup run using config: templates/backup-config.yaml
+[2026-12-06 03:43:03] Backup failed for PVC: test-pvc in namespace: default
+[2026-12-06 03:43:03] NOTIFICATION [FAILURE]: Backup failed for PVC test-pvc in namespace default

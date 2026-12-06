@@ -1,0 +1,5 @@
+[1;33m[2026-12-06 03:43:03] Starting scheduled backup process...[0m
+[0;34m[2026-12-06 03:43:03] Backing up PVC: test-pvc (namespace: default, type: daily)[0m
+[1;33m[2026-12-06 03:43:03] Starting snapshot creation process...[0m
+[0;31m[2026-12-06 03:43:03] Error: PVC 'test-pvc' does not exist in namespace 'default'[0m
+[0;31m[2026-12-06 03:43:03] Backup failed for: test-pvc[0m

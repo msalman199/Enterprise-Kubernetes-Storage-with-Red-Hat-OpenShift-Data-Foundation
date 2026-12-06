@@ -1,0 +1,9 @@
+# Backup Configuration
+retention_days: 7
+notification_enabled: true
+
+# PVCs to backup - format: name,namespace,backup_type (one per line)
+pvcs_to_backup:
+  - test-pvc,default,daily
+  - web-app-data,web-apps,daily
+  - database-storage,databases,critical
