@@ -1,0 +1,14 @@
+apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: sample-app-backup-$(date +%Y%m%d-%H%M%S)
+  namespace: openshift-adp
+spec:
+  includedNamespaces:
+  - sample-app
+  includedResources:
+  - "*"
+  storageLocation: odf-dpa-1
+  ttl: 72h0m0s
+  snapshotVolumes: true
+  defaultVolumesToRestic: false

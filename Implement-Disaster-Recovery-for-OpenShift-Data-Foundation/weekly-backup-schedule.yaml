@@ -1,0 +1,19 @@
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: weekly-backup
+  namespace: openshift-adp
+spec:
+  schedule: "0 3 * * 0"  # Weekly on Sunday at 3 AM
+  template:
+    includedNamespaces:
+    - sample-app
+    includedResources:
+    - "*"
+    storageLocation: odf-dpa-1
+    ttl: 2160h0m0s  # 90 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: false
+    labelSelector:
+      matchLabels:
+        backup: enabled

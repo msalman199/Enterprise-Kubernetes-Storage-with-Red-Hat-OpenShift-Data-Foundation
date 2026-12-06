@@ -1,0 +1,16 @@
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: daily-backup
+  namespace: openshift-adp
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  template:
+    includedNamespaces:
+    - sample-app
+    includedResources:
+    - "*"
+    storageLocation: odf-dpa-1
+    ttl: 720h0m0s  # 30 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: false

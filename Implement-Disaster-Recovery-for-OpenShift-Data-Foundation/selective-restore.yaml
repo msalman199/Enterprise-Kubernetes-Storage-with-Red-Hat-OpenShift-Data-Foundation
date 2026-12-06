@@ -1,0 +1,13 @@
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: sample-app-restore-selective-20261206-045057
+  namespace: openshift-adp
+spec:
+  backupName: sample-app-backup-new-20261206-045037
+  includedNamespaces:
+  - sample-app
+  includedResources:
+  - deployments
+  - services
+  restorePVs: false

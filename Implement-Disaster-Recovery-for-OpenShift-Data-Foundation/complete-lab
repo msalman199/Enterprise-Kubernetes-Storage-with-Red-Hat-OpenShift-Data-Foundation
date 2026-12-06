@@ -1,0 +1,869 @@
+Lab 18: Implement Disaster Recovery for OpenShift Data Foundation
+Objectives
+By the end of this lab, students will be able to:
+
+Understand disaster recovery concepts and strategies for OpenShift Data Foundation
+Configure automated backup schedules for persistent volumes and application data
+Implement backup policies using Velero and OADP (OpenShift API for Data Protection)
+Test disaster recovery procedures by simulating data loss scenarios
+Restore applications and data from backups successfully
+Validate data integrity after recovery operations
+Establish monitoring and alerting for backup operations
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes and OpenShift concepts
+Familiarity with persistent volumes and storage classes
+Knowledge of YAML configuration files
+Experience with command-line interface operations
+Understanding of backup and recovery principles
+Completed previous OpenShift Data Foundation labs (Labs 1-17)
+Ready-to-Use Cloud Machines
+Al Nafi provides pre-configured Linux-based cloud machines with OpenShift Data Foundation already installed. Simply click Start Lab to access your environment. No need to build your own VM or install software - everything is ready to use!
+
+Your lab environment includes:
+
+OpenShift cluster with Data Foundation deployed
+Pre-installed backup tools (Velero, OADP)
+Sample applications with persistent data
+Monitoring and logging capabilities
+Task 1: Configure Backup Schedules
+Subtask 1.1: Install and Configure OADP Operator
+First, we'll install the OpenShift API for Data Protection (OADP) operator, which provides backup and restore capabilities.
+
+Access your OpenShift cluster
+# Login to your OpenShift cluster
+oc login -u admin -p admin123 https://api.cluster.local:6443
+
+# Verify cluster access
+oc whoami
+oc get nodes
+Create the OADP operator namespace
+# Create namespace for OADP
+oc create namespace openshift-adp
+
+# Verify namespace creation
+oc get namespace openshift-adp
+Install OADP Operator
+Create the operator subscription file:
+
+cat << 'EOF' > oadp-operator.yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: redhat-oadp-operator
+  namespace: openshift-adp
+spec:
+  channel: stable-1.3
+  name: redhat-oadp-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Automatic
+EOF
+Apply the subscription:
+
+# Install OADP operator
+oc apply -f oadp-operator.yaml
+
+# Wait for operator installation
+oc get csv -n openshift-adp -w
+Verify OADP installation
+# Check operator status
+oc get pods -n openshift-adp
+
+# Verify operator is running
+oc get subscription -n openshift-adp
+Subtask 1.2: Configure Object Storage for Backups
+We'll configure MinIO as our backup storage backend.
+
+Deploy MinIO for backup storage
+# Create MinIO namespace
+oc create namespace minio
+
+# Create MinIO deployment
+cat << 'EOF' > minio-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: minio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio
+  template:
+    metadata:
+      labels:
+        app: minio
+    spec:
+      containers:
+      - name: minio
+        image: quay.io/minio/minio:latest
+        args:
+        - server
+        - /data
+        - --console-address
+        - ":9001"
+        env:
+        - name: MINIO_ROOT_USER
+          value: "minio"
+        - name: MINIO_ROOT_PASSWORD
+          value: "minio123"
+        ports:
+        - containerPort: 9000
+        - containerPort: 9001
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: minio
+spec:
+  selector:
+    app: minio
+  ports:
+  - name: api
+    port: 9000
+    targetPort: 9000
+  - name: console
+    port: 9001
+    targetPort: 9001
+  type: ClusterIP
+EOF
+# Deploy MinIO
+oc apply -f minio-deployment.yaml
+
+# Wait for MinIO to be ready
+oc get pods -n minio -w
+Create MinIO route for access
+# Create route for MinIO console
+oc expose service minio --port=9001 -n minio
+
+# Get MinIO route
+oc get route -n minio
+Create backup bucket in MinIO
+# Port forward to access MinIO
+oc port-forward -n minio svc/minio 9000:9000 &
+
+# Create bucket using MinIO client (mc)
+# First, install mc client
+curl https://dl.min.io/client/mc/release/linux-amd64/mc -o mc
+chmod +x mc
+sudo mv mc /usr/local/bin/
+
+# Configure MinIO client
+mc alias set minio http://localhost:9000 minio minio123
+
+# Create backup bucket
+mc mb minio/odf-backups
+
+# Verify bucket creation
+mc ls minio/
+Subtask 1.3: Configure DataProtectionApplication
+Now we'll configure the OADP DataProtectionApplication to use our MinIO storage.
+
+Create cloud credentials secret
+# Create credentials file
+cat << 'EOF' > credentials-velero
+[default]
+aws_access_key_id = minio
+aws_secret_access_key = minio123
+EOF
+
+# Create secret
+oc create secret generic cloud-credentials \
+  --namespace openshift-adp \
+  --from-file cloud=credentials-velero
+
+# Clean up credentials file
+rm credentials-velero
+Create DataProtectionApplication configuration
+cat << 'EOF' > dpa-config.yaml
+apiVersion: oadp.openshift.io/v1alpha1
+kind: DataProtectionApplication
+metadata:
+  name: odf-dpa
+  namespace: openshift-adp
+spec:
+  configuration:
+    velero:
+      defaultPlugins:
+      - openshift
+      - aws
+      - csi
+    restic:
+      enable: true
+  backupLocations:
+  - velero:
+      config:
+        region: us-east-1
+        s3ForcePathStyle: "true"
+        s3Url: http://minio.minio.svc.cluster.local:9000
+        insecureSkipTLSVerify: "true"
+      credential:
+        key: cloud
+        name: cloud-credentials
+      default: true
+      objectStorage:
+        bucket: odf-backups
+        prefix: velero
+      provider: aws
+  snapshotLocations:
+  - velero:
+      config:
+        region: us-east-1
+      provider: aws
+EOF
+# Apply DPA configuration
+oc apply -f dpa-config.yaml
+
+# Wait for DPA to be ready
+oc get dpa -n openshift-adp -w
+Verify backup infrastructure
+# Check Velero pods
+oc get pods -n openshift-adp
+
+# Verify backup location
+oc get backupstoragelocation -n openshift-adp
+
+# Check volume snapshot location
+oc get volumesnapshotlocation -n openshift-adp
+Subtask 1.4: Create Sample Application with Persistent Data
+Let's create a sample application that we can backup and restore.
+
+Create sample application namespace
+# Create namespace for sample app
+oc create namespace sample-app
+
+# Label namespace for backup
+oc label namespace sample-app backup=enabled
+Deploy PostgreSQL database with persistent storage
+cat << 'EOF' > postgresql-app.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgresql-secret
+  namespace: sample-app
+type: Opaque
+data:
+  database-user: dGVzdHVzZXI=  # testuser
+  database-password: dGVzdHBhc3M=  # testpass
+  database-name: c2FtcGxlZGI=  # sampledb
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgresql-pvc
+  namespace: sample-app
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: ocs-storagecluster-ceph-rbd
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgresql
+  namespace: sample-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgresql
+  template:
+    metadata:
+      labels:
+        app: postgresql
+    spec:
+      containers:
+      - name: postgresql
+        image: registry.redhat.io/rhel8/postgresql-13:latest
+        env:
+        - name: POSTGRESQL_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgresql-secret
+              key: database-user
+        - name: POSTGRESQL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgresql-secret
+              key: database-password
+        - name: POSTGRESQL_DATABASE
+          valueFrom:
+            secretKeyRef:
+              name: postgresql-secret
+              key: database-name
+        ports:
+        - containerPort: 5432
+        volumeMounts:
+        - name: postgresql-data
+          mountPath: /var/lib/pgsql/data
+      volumes:
+      - name: postgresql-data
+        persistentVolumeClaim:
+          claimName: postgresql-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgresql
+  namespace: sample-app
+spec:
+  selector:
+    app: postgresql
+  ports:
+  - port: 5432
+    targetPort: 5432
+EOF
+# Deploy PostgreSQL application
+oc apply -f postgresql-app.yaml
+
+# Wait for deployment to be ready
+oc get pods -n sample-app -w
+Add sample data to the database
+# Wait for PostgreSQL to be ready
+oc wait --for=condition=ready pod -l app=postgresql -n sample-app --timeout=300s
+
+# Connect to PostgreSQL and add sample data
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "
+CREATE TABLE customers (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100),
+    email VARCHAR(100),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO customers (name, email) VALUES 
+    ('John Doe', 'john@example.com'),
+    ('Jane Smith', 'jane@example.com'),
+    ('Bob Johnson', 'bob@example.com'),
+    ('Alice Brown', 'alice@example.com'),
+    ('Charlie Wilson', 'charlie@example.com');
+"
+
+# Verify data insertion
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers;"
+Subtask 1.5: Configure Automated Backup Schedules
+Now we'll create scheduled backups for our application.
+
+Create daily backup schedule
+cat << 'EOF' > daily-backup-schedule.yaml
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: daily-backup
+  namespace: openshift-adp
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  template:
+    includedNamespaces:
+    - sample-app
+    includedResources:
+    - "*"
+    storageLocation: odf-dpa-1
+    ttl: 720h0m0s  # 30 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: false
+EOF
+# Create daily backup schedule
+oc apply -f daily-backup-schedule.yaml
+
+# Verify schedule creation
+oc get schedule -n openshift-adp
+Create weekly backup schedule
+cat << 'EOF' > weekly-backup-schedule.yaml
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: weekly-backup
+  namespace: openshift-adp
+spec:
+  schedule: "0 3 * * 0"  # Weekly on Sunday at 3 AM
+  template:
+    includedNamespaces:
+    - sample-app
+    includedResources:
+    - "*"
+    storageLocation: odf-dpa-1
+    ttl: 2160h0m0s  # 90 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: false
+    labelSelector:
+      matchLabels:
+        backup: enabled
+EOF
+# Create weekly backup schedule
+oc apply -f weekly-backup-schedule.yaml
+
+# Verify both schedules
+oc get schedule -n openshift-adp
+Create immediate backup for testing
+cat << 'EOF' > immediate-backup.yaml
+apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: sample-app-backup-$(date +%Y%m%d-%H%M%S)
+  namespace: openshift-adp
+spec:
+  includedNamespaces:
+  - sample-app
+  includedResources:
+  - "*"
+  storageLocation: odf-dpa-1
+  ttl: 72h0m0s
+  snapshotVolumes: true
+  defaultVolumesToRestic: false
+EOF
+# Create immediate backup (replace timestamp)
+BACKUP_NAME="sample-app-backup-$(date +%Y%m%d-%H%M%S)"
+sed "s/sample-app-backup-\$(date +%Y%m%d-%H%M%S)/$BACKUP_NAME/" immediate-backup.yaml | oc apply -f -
+
+# Monitor backup progress
+oc get backup -n openshift-adp -w
+Verify backup completion
+# Check backup status
+oc describe backup $BACKUP_NAME -n openshift-adp
+
+# List all backups
+oc get backup -n openshift-adp
+
+# Check backup logs
+oc logs -n openshift-adp -l app.kubernetes.io/name=velero
+Task 2: Test Disaster Recovery by Simulating Data Loss and Restoring from Backups
+Subtask 2.1: Simulate Data Loss Scenario
+We'll simulate a disaster by deleting our application and data.
+
+Document current state before disaster
+# Record current data
+echo "=== Current Database State ==="
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT COUNT(*) FROM customers;"
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers ORDER BY id;"
+
+# Record current resources
+echo "=== Current Resources ==="
+oc get all -n sample-app
+oc get pvc -n sample-app
+oc get secrets -n sample-app
+Simulate accidental data corruption
+# Corrupt database data
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "
+DROP TABLE customers;
+CREATE TABLE customers (id INT, corrupted_data TEXT);
+INSERT INTO customers VALUES (999, 'DATA CORRUPTED - DISASTER SCENARIO');
+"
+
+# Verify data corruption
+echo "=== After Data Corruption ==="
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers;"
+Simulate complete application deletion
+# Delete the entire namespace (simulating complete disaster)
+oc delete namespace sample-app
+
+# Verify deletion
+oc get namespace sample-app
+oc get pods -n sample-app
+Subtask 2.2: Restore from Backup
+Now we'll restore our application from the backup we created.
+
+List available backups
+# List all available backups
+oc get backup -n openshift-adp
+
+# Get detailed information about our backup
+oc describe backup $BACKUP_NAME -n openshift-adp
+Create restore operation
+cat << 'EOF' > restore-operation.yaml
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: sample-app-restore-$(date +%Y%m%d-%H%M%S)
+  namespace: openshift-adp
+spec:
+  backupName: BACKUP_NAME_PLACEHOLDER
+  includedNamespaces:
+  - sample-app
+  restorePVs: true
+EOF
+# Create restore with actual backup name
+RESTORE_NAME="sample-app-restore-$(date +%Y%m%d-%H%M%S)"
+sed "s/BACKUP_NAME_PLACEHOLDER/$BACKUP_NAME/" restore-operation.yaml | \
+sed "s/sample-app-restore-\$(date +%Y%m%d-%H%M%S)/$RESTORE_NAME/" | \
+oc apply -f -
+
+# Monitor restore progress
+oc get restore -n openshift-adp -w
+Monitor restore operation
+# Check restore status
+oc describe restore $RESTORE_NAME -n openshift-adp
+
+# Monitor namespace recreation
+oc get namespace sample-app
+
+# Watch pods coming back online
+oc get pods -n sample-app -w
+Subtask 2.3: Validate Data Recovery
+Let's verify that our data has been successfully restored.
+
+Wait for application to be ready
+# Wait for PostgreSQL pod to be ready
+oc wait --for=condition=ready pod -l app=postgresql -n sample-app --timeout=300s
+
+# Check pod status
+oc get pods -n sample-app
+Verify data integrity
+# Check if our original data is restored
+echo "=== Restored Database State ==="
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT COUNT(*) FROM customers;"
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers ORDER BY id;"
+
+# Verify table structure
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "\d customers"
+Verify all resources are restored
+# Check all restored resources
+echo "=== Restored Resources ==="
+oc get all -n sample-app
+oc get pvc -n sample-app
+oc get secrets -n sample-app
+
+# Verify persistent volume claims
+oc describe pvc postgresql-pvc -n sample-app
+Test application functionality
+# Test database connectivity and operations
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "
+INSERT INTO customers (name, email) VALUES ('Test User', 'test@restored.com');
+SELECT * FROM customers WHERE name = 'Test User';
+"
+
+# Verify the new record was added successfully
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT COUNT(*) FROM customers;"
+Subtask 2.4: Test Point-in-Time Recovery
+Let's test restoring to a specific point in time.
+
+Create additional data after backup
+First, let's restore our application if it's not already running, then add new data:
+
+# Add new data that wasn't in the backup
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "
+INSERT INTO customers (name, email) VALUES 
+    ('New Customer 1', 'new1@example.com'),
+    ('New Customer 2', 'new2@example.com');
+"
+
+# Verify new data
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers WHERE name LIKE 'New Customer%';"
+Create another backup with new data
+# Create backup with new data
+BACKUP_NAME_2="sample-app-backup-new-$(date +%Y%m%d-%H%M%S)"
+cat << EOF > backup-with-new-data.yaml
+apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: $BACKUP_NAME_2
+  namespace: openshift-adp
+spec:
+  includedNamespaces:
+  - sample-app
+  includedResources:
+  - "*"
+  storageLocation: odf-dpa-1
+  ttl: 72h0m0s
+  snapshotVolumes: true
+  defaultVolumesToRestic: false
+EOF
+
+oc apply -f backup-with-new-data.yaml
+
+# Wait for backup completion
+oc get backup $BACKUP_NAME_2 -n openshift-adp -w
+Simulate data loss and restore to original backup
+# Delete namespace again
+oc delete namespace sample-app
+
+# Restore from original backup (without new customers)
+RESTORE_NAME_2="sample-app-restore-original-$(date +%Y%m%d-%H%M%S)"
+cat << EOF > restore-original.yaml
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: $RESTORE_NAME_2
+  namespace: openshift-adp
+spec:
+  backupName: $BACKUP_NAME
+  includedNamespaces:
+  - sample-app
+  restorePVs: true
+EOF
+
+oc apply -f restore-original.yaml
+
+# Wait for restore completion
+oc get restore $RESTORE_NAME_2 -n openshift-adp -w
+Verify point-in-time recovery
+# Wait for pod to be ready
+oc wait --for=condition=ready pod -l app=postgresql -n sample-app --timeout=300s
+
+# Verify we restored to the original state (without new customers)
+echo "=== Point-in-Time Recovery Verification ==="
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT COUNT(*) FROM customers;"
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT * FROM customers WHERE name LIKE 'New Customer%';"
+Subtask 2.5: Test Selective Resource Restoration
+Let's test restoring only specific resources from a backup.
+
+Delete only the database deployment
+# Delete only the deployment, keeping PVC and secrets
+oc delete deployment postgresql -n sample-app
+
+# Verify deployment is gone but other resources remain
+oc get deployment -n sample-app
+oc get pvc -n sample-app
+oc get secrets -n sample-app
+Restore only the deployment
+# Create selective restore
+RESTORE_NAME_3="sample-app-restore-selective-$(date +%Y%m%d-%H%M%S)"
+cat << EOF > selective-restore.yaml
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: $RESTORE_NAME_3
+  namespace: openshift-adp
+spec:
+  backupName: $BACKUP_NAME_2
+  includedNamespaces:
+  - sample-app
+  includedResources:
+  - deployments
+  - services
+  restorePVs: false
+EOF
+
+oc apply -f selective-restore.yaml
+
+# Monitor selective restore
+oc get restore $RESTORE_NAME_3 -n openshift-adp -w
+Verify selective restoration
+# Check that deployment is restored
+oc get deployment -n sample-app
+
+# Wait for pod to be ready
+oc wait --for=condition=ready pod -l app=postgresql -n sample-app --timeout=300s
+
+# Verify data is still intact (from existing PVC)
+oc exec -n sample-app deployment/postgresql -- psql -U testuser -d sampledb -c "SELECT COUNT(*) FROM customers;"
+Subtask 2.6: Monitor and Validate Backup Operations
+Let's set up monitoring for our backup operations.
+
+Check backup and restore logs
+# View Velero logs
+oc logs -n openshift-adp -l app.kubernetes.io/name=velero --tail=50
+
+# Check backup completion status
+oc get backup -n openshift-adp -o wide
+
+# Check restore completion status
+oc get restore -n openshift-adp -o wide
+Verify backup storage usage
+# Check MinIO bucket contents
+mc ls minio/odf-backups/velero/
+
+# Check backup sizes
+mc du minio/odf-backups/velero/
+Create backup validation script
+cat << 'EOF' > validate-backups.sh
+#!/bin/bash
+
+echo "=== Backup Validation Report ==="
+echo "Date: $(date)"
+echo
+
+# Check OADP operator status
+echo "1. OADP Operator Status:"
+oc get pods -n openshift-adp | grep -E "(velero|restic)"
+echo
+
+# Check backup storage location
+echo "2. Backup Storage Location:"
+oc get backupstoragelocation -n openshift-adp -o wide
+echo
+
+# List all backups
+echo "3. Available Backups:"
+oc get backup -n openshift-adp -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CREATED:.metadata.creationTimestamp
+echo
+
+# List all restores
+echo "4. Restore Operations:"
+oc get restore -n openshift-adp -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CREATED:.metadata.creationTimestamp
+echo
+
+# Check scheduled backups
+echo "5. Backup Schedules:"
+oc get schedule -n openshift-adp -o wide
+echo
+
+echo "=== Validation Complete ==="
+EOF
+
+chmod +x validate-backups.sh
+./validate-backups.sh
+Test backup schedule execution
+# Manually trigger a scheduled backup
+oc create job --from=cronjob/daily-backup manual-backup-test -n openshift-adp 2>/dev/null || echo "Note: Schedules don't use CronJobs in Velero"
+
+# Check if scheduled backups are working by examining recent backups
+echo "Recent backups from schedules:"
+oc get backup -n openshift-adp --sort-by=.metadata.creationTimestamp
+Subtask 2.7: Cleanup and Best Practices
+Let's clean up our test environment and document best practices.
+
+Clean up test resources
+# Delete test backups (keep one for reference)
+oc delete backup $BACKUP_NAME_2 -n openshift-adp
+oc delete restore $RESTORE_NAME $RESTORE_NAME_2 $RESTORE_NAME_3 -n openshift-adp
+
+# Keep the original backup and one restore for reference
+echo "Keeping backup: $BACKUP_NAME"
+oc get backup $BACKUP_NAME -n openshift-adp
+Document backup retention policy
+cat << 'EOF' > backup-retention-policy.yaml
+# Backup Retention Policy Documentation
+# 
+# Daily Backups: 30 days retention (720h)
+# Weekly Backups: 90 days retention (2160h)
+# Monthly Backups: 1 year retention (8760h)
+#
+# Storage Requirements:
+# - Estimated 1GB per backup for sample application
+# - Monitor storage usage regularly
+# - Clean up old backups automatically via TTL
+
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: monthly-backup
+  namespace: openshift-adp
+spec:
+  schedule: "0 4 1 * *"  # Monthly on 1st at 4 AM
+  template:
+    includedNamespaces:
+    - sample-app
+    includedResources:
+    - "*"
+    storageLocation: odf-dpa-1
+    ttl: 8760h0m0s  # 1 year retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: false
+    labelSelector:
+      matchLabels:
+        backup: enabled
+EOF
+# Apply monthly backup schedule
+oc apply -f backup-retention-policy.yaml
+
+# Verify all schedules
+oc get schedule -n openshift-adp
+Create disaster recovery runbook
+cat << 'EOF' > disaster-recovery-runbook.md
+# Disaster Recovery Runbook for OpenShift Data Foundation
+
+## Emergency Contacts
+- Platform Team: platform-team@company.com
+- Storage Team: storage-team@company.com
+- On-call: +1-555-0123
+
+## Recovery Procedures
+
+### 1. Assess the Situation
+```bash
+# Check cluster status
+oc get nodes
+oc get pods -n openshift-storage
+
+# Check backup infrastructure
+oc get pods -n openshift-adp
+oc get backup -n openshift-adp
+2. Identify Available Backups
+# List backups for affected namespace
+oc get backup -n openshift-adp --selector="velero.io/backup-name"
+
+# Check backup details
+oc describe backup <backup-name> -n openshift-adp
+3. Perform Restoration
+# Create restore operation
+oc apply -f - <<EOF
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: emergency-restore-$(date +%Y%m%d-%H%M%S)
+  namespace: openshift-adp
+spec:
+  backupName: <backup-name>
+  includedNamespaces:
+  - <affected-namespace>
+  restorePVs: true
+EOF
+
+# Monitor restore progress
+oc get restore -n openshift-adp -w
+4. Validate Recovery
+# Check application status
+oc get pods -n <restored-namespace>
+
+# Validate data integrity
+# (Application-specific validation commands)
+
+# Test application functionality
+# (Application-specific tests)
+5. Post-Recovery Actions
+Update incident documentation
+Review backup policies
+Conduct post-mortem analysis
+Update recovery procedures if needed
+Recovery Time Objectives (RTO)
+Critical applications: 4 hours
+Standard applications: 8 hours
+Development applications: 24 hours
+Recovery Point Objectives (RPO)
+Critical data: 1 hour (hourly backups)
+Standard data: 24 hours (daily backups)
+Development data: 7 days (weekly backups) EOF
+
+## Conclusion
+
+Congratulations! You have successfully completed Lab 18: Implement Disaster Recovery for OpenShift Data Foundation. 
+
+### What You Accomplished
+
+In this comprehensive lab, you have:
+
+1. **Configured Backup Infrastructure**: Successfully installed and configured the OADP (OpenShift API for Data Protection) operator with MinIO as the backup storage backend, establishing a robust foundation for disaster recovery operations.
+
+2. **Implemented Automated Backup Schedules**: Created multiple backup schedules (daily, weekly, and monthly) with appropriate retention policies, ensuring regular and automated protection of your OpenShift Data Foundation workloads.
+
+3. **Tested Disaster Recovery Scenarios**: Simulated real-world disaster scenarios including data corruption and complete application deletion, then successfully restored applications and data from backups, validating your disaster recovery capabilities.
+
+4. **Performed Point-in-Time Recovery**: Demonstrated the ability to restore applications to specific points in time, providing flexibility in recovery operations and ensuring you can recover to the exact state needed.
+
+5. **Executed Selective Resource Restoration**: Learned how to restore only specific resources from backups, enabling granular recovery operations that minimize downtime and resource usage.
+
+6. **Established Monitoring and Validation**: Implemented monitoring procedures for backup operations and created validation scripts to ensure backup integrity and successful recovery operations.
+
+### Why This Matters
+
+Disaster recovery is a critical component of any production OpenShift Data Foundation deployment. The skills you've developed in this lab are essential because:
+
+- **Business Continuity**: Ensures your organization can quickly recover from data loss or system failures, minimizing business impact and downtime.
+
+- **Data Protection**: Provides multiple layers of protection for critical application data and configurations, safeguarding against various failure scenarios.
+
+-
