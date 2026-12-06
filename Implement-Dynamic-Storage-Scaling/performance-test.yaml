@@ -1,0 +1,49 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: storage-performance-test
+  namespace: storage-scaling-test
+spec:
+  template:
+    spec:
+      containers:
+      - name: performance-tester
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args:
+        - -c
+        - |
+          echo "Starting storage performance test..."
+          
+          # Install required tools
+          yum install -y time
+          
+          cd /data
+          
+          # Write performance test
+          echo "Testing write performance..."
+          time dd if=/dev/zero of=write_test.dat bs=1M count=100 oflag=direct
+          
+          # Read performance test
+          echo "Testing read performance..."
+          time dd if=write_test.dat of=/dev/null bs=1M iflag=direct
+          
+          # Random I/O test
+          echo "Testing random I/O..."
+          for i in {1..10}; do
+            dd if=/dev/urandom of=random_$i.dat bs=1M count=10 2>/dev/null
+          done
+          
+          # Cleanup
+          rm -f write_test.dat random_*.dat
+          
+          echo "Performance test completed"
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+      restartPolicy: Never
+  backoffLimit: 1

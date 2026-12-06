@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storage-scaling-config
+  namespace: storage-scaling-test
+data:
+  scaling-policy.yaml: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: scaling-thresholds
+    data:
+      cpu-threshold: "80"
+      memory-threshold: "85"
+      storage-threshold: "75"
+      scale-up-cooldown: "300"
+      scale-down-cooldown: "600"

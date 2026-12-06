@@ -1,0 +1,37 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: storage-load-generator
+  namespace: storage-scaling-test
+spec:
+  template:
+    spec:
+      containers:
+      - name: load-generator
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args:
+        - -c
+        - |
+          echo "Starting storage load generation..."
+          cd /data
+          
+          # Generate files to consume storage
+          for i in {1..10}; do
+            echo "Creating file $i..."
+            dd if=/dev/zero of=testfile_$i.dat bs=1M count=50
+            sleep 10
+          done
+          
+          echo "Load generation completed"
+          ls -lh /data/
+          df -h /data
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+      restartPolicy: Never
+  backoffLimit: 3

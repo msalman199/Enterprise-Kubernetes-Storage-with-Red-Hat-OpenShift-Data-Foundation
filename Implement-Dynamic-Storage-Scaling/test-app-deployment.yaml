@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-test-app
+  namespace: storage-scaling-test
+  labels:
+    app: storage-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storage-test
+  template:
+    metadata:
+      labels:
+        app: storage-test
+    spec:
+      containers:
+      - name: storage-consumer
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args: ["-c", "while true; do echo 'Storage test running' >> /data/test.log; sleep 30; done"]
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: test-storage-pvc
+  namespace: storage-scaling-test
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: dynamic-ceph-rbd
+  resources:
+    requests:
+      storage: 1Gi

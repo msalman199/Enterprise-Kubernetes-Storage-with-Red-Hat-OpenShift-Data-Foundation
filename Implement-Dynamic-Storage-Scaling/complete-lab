@@ -1,0 +1,562 @@
+Lab 14: Implement Dynamic Storage Scaling
+Objectives
+By the end of this lab, students will be able to:
+
+Understand the concepts of dynamic storage scaling in OpenShift environments
+Configure OpenShift Data Foundation for automatic storage scaling
+Implement storage scaling policies and thresholds
+Test storage scaling scenarios with simulated workload demands
+Monitor and validate storage scaling operations
+Troubleshoot common storage scaling issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes and OpenShift concepts
+Familiarity with persistent volumes and storage classes
+Knowledge of YAML configuration files
+Experience with command-line interface operations
+Completion of previous OpenShift Data Foundation labs
+Understanding of storage concepts (PV, PVC, StorageClass)
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with OpenShift cluster access. Simply click Start Lab to begin - no need to build your own virtual machine or install software.
+
+Your lab environment includes:
+
+OpenShift cluster with admin access
+OpenShift Data Foundation pre-installed
+Command-line tools (oc, kubectl)
+Monitoring and observability tools
+Task 1: Configure OpenShift Data Foundation for Dynamic Scaling
+Subtask 1.1: Verify OpenShift Data Foundation Installation
+First, let's verify that OpenShift Data Foundation is properly installed and running.
+
+Login to your OpenShift cluster:
+oc login -u admin -p admin https://api.cluster.local:6443
+Check OpenShift Data Foundation operator status:
+oc get csv -n openshift-storage | grep odf-operator
+Verify storage cluster status:
+oc get storagecluster -n openshift-storage
+Check available storage classes:
+oc get storageclass
+Expected output should show storage classes like ocs-storagecluster-ceph-rbd and ocs-storagecluster-cephfs.
+
+Subtask 1.2: Create Storage Scaling Configuration
+Create a namespace for our scaling test:
+oc new-project storage-scaling-test
+Create a storage scaling configuration file:
+cat > storage-scaling-config.yaml << 'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storage-scaling-config
+  namespace: storage-scaling-test
+data:
+  scaling-policy.yaml: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: scaling-thresholds
+    data:
+      cpu-threshold: "80"
+      memory-threshold: "85"
+      storage-threshold: "75"
+      scale-up-cooldown: "300"
+      scale-down-cooldown: "600"
+EOF
+Apply the configuration:
+oc apply -f storage-scaling-config.yaml
+Subtask 1.3: Configure Dynamic Storage Provisioning
+Create a custom storage class with expansion capabilities:
+cat > dynamic-storage-class.yaml << 'EOF'
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: dynamic-ceph-rbd
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "false"
+provisioner: openshift-storage.rbd.csi.ceph.com
+parameters:
+  clusterID: openshift-storage
+  pool: ocs-storagecluster-cephblockpool
+  imageFeatures: layering
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: openshift-storage
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: openshift-storage
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: openshift-storage
+  csi.storage.k8s.io/fstype: ext4
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+EOF
+Apply the storage class:
+oc apply -f dynamic-storage-class.yaml
+Verify the storage class creation:
+oc get storageclass dynamic-ceph-rbd -o yaml
+Task 2: Test Scaling Scenarios with Increased Storage Demand
+Subtask 2.1: Create Test Application with Storage Requirements
+Create a test application deployment:
+cat > test-app-deployment.yaml << 'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-test-app
+  namespace: storage-scaling-test
+  labels:
+    app: storage-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storage-test
+  template:
+    metadata:
+      labels:
+        app: storage-test
+    spec:
+      containers:
+      - name: storage-consumer
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args: ["-c", "while true; do echo 'Storage test running' >> /data/test.log; sleep 30; done"]
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: test-storage-pvc
+  namespace: storage-scaling-test
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: dynamic-ceph-rbd
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+Deploy the test application:
+oc apply -f test-app-deployment.yaml
+Verify the deployment and PVC:
+oc get pods -n storage-scaling-test
+oc get pvc -n storage-scaling-test
+oc get pv | grep test-storage-pvc
+Subtask 2.2: Implement Storage Monitoring and Alerting
+Create a storage monitoring script:
+cat > storage-monitor.sh << 'EOF'
+#!/bin/bash
+
+NAMESPACE="storage-scaling-test"
+PVC_NAME="test-storage-pvc"
+THRESHOLD=75
+
+echo "Starting storage monitoring for PVC: $PVC_NAME"
+
+while true; do
+    # Get PVC usage information
+    POD_NAME=$(oc get pods -n $NAMESPACE -l app=storage-test -o jsonpath='{.items[0].metadata.name}')
+    
+    if [ ! -z "$POD_NAME" ]; then
+        # Check storage usage inside the pod
+        USAGE=$(oc exec -n $NAMESPACE $POD_NAME -- df /data | tail -1 | awk '{print $5}' | sed 's/%//')
+        
+        echo "$(date): Storage usage: ${USAGE}%"
+        
+        if [ "$USAGE" -gt "$THRESHOLD" ]; then
+            echo "WARNING: Storage usage ($USAGE%) exceeds threshold ($THRESHOLD%)"
+            echo "Triggering storage expansion..."
+            
+            # Get current storage size
+            CURRENT_SIZE=$(oc get pvc $PVC_NAME -n $NAMESPACE -o jsonpath='{.spec.resources.requests.storage}')
+            echo "Current storage size: $CURRENT_SIZE"
+        fi
+    else
+        echo "$(date): Pod not found or not ready"
+    fi
+    
+    sleep 60
+done
+EOF
+Make the script executable:
+chmod +x storage-monitor.sh
+Subtask 2.3: Simulate Storage Demand and Test Scaling
+Create a storage load generator:
+cat > storage-load-generator.yaml << 'EOF'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: storage-load-generator
+  namespace: storage-scaling-test
+spec:
+  template:
+    spec:
+      containers:
+      - name: load-generator
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args:
+        - -c
+        - |
+          echo "Starting storage load generation..."
+          cd /data
+          
+          # Generate files to consume storage
+          for i in {1..10}; do
+            echo "Creating file $i..."
+            dd if=/dev/zero of=testfile_$i.dat bs=1M count=50
+            sleep 10
+          done
+          
+          echo "Load generation completed"
+          ls -lh /data/
+          df -h /data
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+      restartPolicy: Never
+  backoffLimit: 3
+EOF
+Run the load generator:
+oc apply -f storage-load-generator.yaml
+Monitor the job progress:
+oc get jobs -n storage-scaling-test -w
+Check storage usage:
+oc logs -n storage-scaling-test job/storage-load-generator -f
+Subtask 2.4: Perform Manual Storage Scaling
+Check current PVC size:
+oc get pvc test-storage-pvc -n storage-scaling-test -o yaml | grep storage:
+Scale up the storage manually:
+oc patch pvc test-storage-pvc -n storage-scaling-test -p '{"spec":{"resources":{"requests":{"storage":"2Gi"}}}}'
+Verify the scaling operation:
+oc get pvc test-storage-pvc -n storage-scaling-test -w
+Check the persistent volume:
+PV_NAME=$(oc get pvc test-storage-pvc -n storage-scaling-test -o jsonpath='{.spec.volumeName}')
+oc get pv $PV_NAME -o yaml | grep storage:
+Verify storage expansion in the pod:
+POD_NAME=$(oc get pods -n storage-scaling-test -l app=storage-test -o jsonpath='{.items[0].metadata.name}')
+oc exec -n storage-scaling-test $POD_NAME -- df -h /data
+Subtask 2.5: Implement Automated Storage Scaling
+Create a Horizontal Pod Autoscaler for the application:
+cat > storage-hpa.yaml << 'EOF'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: storage-test-hpa
+  namespace: storage-scaling-test
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: storage-test-app
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+EOF
+Apply the HPA configuration:
+oc apply -f storage-hpa.yaml
+Create a storage scaling automation script:
+cat > auto-storage-scaler.sh << 'EOF'
+#!/bin/bash
+
+NAMESPACE="storage-scaling-test"
+PVC_NAME="test-storage-pvc"
+SCALE_THRESHOLD=80
+SCALE_FACTOR=1.5
+
+echo "Starting automated storage scaling monitor..."
+
+while true; do
+    # Get current pod
+    POD_NAME=$(oc get pods -n $NAMESPACE -l app=storage-test -o jsonpath='{.items[0].metadata.name}')
+    
+    if [ ! -z "$POD_NAME" ] && [ "$POD_NAME" != "null" ]; then
+        # Check storage usage
+        USAGE=$(oc exec -n $NAMESPACE $POD_NAME -- df /data 2>/dev/null | tail -1 | awk '{print $5}' | sed 's/%//' 2>/dev/null)
+        
+        if [[ "$USAGE" =~ ^[0-9]+$ ]] && [ "$USAGE" -gt "$SCALE_THRESHOLD" ]; then
+            echo "$(date): High storage usage detected: ${USAGE}%"
+            
+            # Get current storage size
+            CURRENT_SIZE=$(oc get pvc $PVC_NAME -n $NAMESPACE -o jsonpath='{.spec.resources.requests.storage}' | sed 's/Gi//')
+            NEW_SIZE=$(echo "$CURRENT_SIZE * $SCALE_FACTOR" | bc | cut -d. -f1)
+            
+            echo "Scaling storage from ${CURRENT_SIZE}Gi to ${NEW_SIZE}Gi"
+            
+            # Perform scaling
+            oc patch pvc $PVC_NAME -n $NAMESPACE -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"${NEW_SIZE}Gi\"}}}}"
+            
+            echo "Storage scaling initiated. Waiting for completion..."
+            sleep 300  # Wait 5 minutes before next check
+        else
+            echo "$(date): Storage usage: ${USAGE}% (within threshold)"
+        fi
+    else
+        echo "$(date): No active pods found"
+    fi
+    
+    sleep 120  # Check every 2 minutes
+done
+EOF
+Make the script executable and run it in background:
+chmod +x auto-storage-scaler.sh
+nohup ./auto-storage-scaler.sh > scaling.log 2>&1 &
+Task 3: Monitor and Validate Storage Scaling Operations
+Subtask 3.1: Set Up Storage Monitoring Dashboard
+Create a monitoring script for comprehensive storage metrics:
+cat > storage-metrics.sh << 'EOF'
+#!/bin/bash
+
+NAMESPACE="storage-scaling-test"
+
+echo "=== OpenShift Data Foundation Storage Metrics ==="
+echo "Date: $(date)"
+echo
+
+# Storage Cluster Status
+echo "1. Storage Cluster Status:"
+oc get storagecluster -n openshift-storage -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,VERSION:.status.version
+
+echo
+echo "2. Ceph Cluster Health:"
+oc get cephcluster -n openshift-storage -o custom-columns=NAME:.metadata.name,HEALTH:.status.ceph.health,STATE:.status.state
+
+echo
+echo "3. Storage Classes:"
+oc get storageclass | grep -E "(NAME|ceph|ocs)"
+
+echo
+echo "4. Persistent Volumes:"
+oc get pv | grep -E "(NAME|test-storage|ceph)"
+
+echo
+echo "5. PVC Status in Test Namespace:"
+oc get pvc -n $NAMESPACE -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CAPACITY:.status.capacity.storage,STORAGECLASS:.spec.storageClassName
+
+echo
+echo "6. Pod Storage Usage:"
+for pod in $(oc get pods -n $NAMESPACE -l app=storage-test -o jsonpath='{.items[*].metadata.name}'); do
+    echo "Pod: $pod"
+    oc exec -n $NAMESPACE $pod -- df -h /data 2>/dev/null || echo "  Unable to get storage info"
+done
+
+echo
+echo "7. Storage Pool Usage:"
+oc get cephblockpool -n openshift-storage -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicated.size,COMPRESSION:.spec.compressionMode
+
+echo "=== End of Storage Metrics ==="
+EOF
+Make the script executable and run it:
+chmod +x storage-metrics.sh
+./storage-metrics.sh
+Subtask 3.2: Create Storage Scaling Validation Tests
+Create a validation test script:
+cat > validate-scaling.sh << 'EOF'
+#!/bin/bash
+
+NAMESPACE="storage-scaling-test"
+PVC_NAME="test-storage-pvc"
+
+echo "=== Storage Scaling Validation Tests ==="
+
+# Test 1: Verify PVC expansion capability
+echo "Test 1: Checking PVC expansion capability..."
+EXPANSION_ENABLED=$(oc get storageclass dynamic-ceph-rbd -o jsonpath='{.allowVolumeExpansion}')
+if [ "$EXPANSION_ENABLED" = "true" ]; then
+    echo "✓ PASS: Storage class supports volume expansion"
+else
+    echo "✗ FAIL: Storage class does not support volume expansion"
+fi
+
+# Test 2: Verify current PVC size
+echo
+echo "Test 2: Checking current PVC size..."
+CURRENT_SIZE=$(oc get pvc $PVC_NAME -n $NAMESPACE -o jsonpath='{.status.capacity.storage}')
+REQUESTED_SIZE=$(oc get pvc $PVC_NAME -n $NAMESPACE -o jsonpath='{.spec.resources.requests.storage}')
+echo "Current capacity: $CURRENT_SIZE"
+echo "Requested size: $REQUESTED_SIZE"
+
+if [ "$CURRENT_SIZE" = "$REQUESTED_SIZE" ]; then
+    echo "✓ PASS: PVC size matches requested size"
+else
+    echo "⚠ WARNING: PVC size mismatch - expansion may be in progress"
+fi
+
+# Test 3: Verify pod can access expanded storage
+echo
+echo "Test 3: Checking pod storage access..."
+POD_NAME=$(oc get pods -n $NAMESPACE -l app=storage-test -o jsonpath='{.items[0].metadata.name}')
+if [ ! -z "$POD_NAME" ] && [ "$POD_NAME" != "null" ]; then
+    MOUNT_SIZE=$(oc exec -n $NAMESPACE $POD_NAME -- df /data 2>/dev/null | tail -1 | awk '{print $2}')
+    if [ ! -z "$MOUNT_SIZE" ]; then
+        echo "✓ PASS: Pod can access storage mount"
+        echo "  Mount size: $MOUNT_SIZE KB"
+    else
+        echo "✗ FAIL: Unable to access storage mount in pod"
+    fi
+else
+    echo "✗ FAIL: No active pods found"
+fi
+
+# Test 4: Verify storage backend health
+echo
+echo "Test 4: Checking storage backend health..."
+CEPH_HEALTH=$(oc get cephcluster -n openshift-storage -o jsonpath='{.items[0].status.ceph.health}' 2>/dev/null)
+if [ "$CEPH_HEALTH" = "HEALTH_OK" ]; then
+    echo "✓ PASS: Ceph cluster is healthy"
+else
+    echo "⚠ WARNING: Ceph cluster health: $CEPH_HEALTH"
+fi
+
+echo
+echo "=== Validation Complete ==="
+EOF
+Run the validation tests:
+chmod +x validate-scaling.sh
+./validate-scaling.sh
+Subtask 3.3: Performance Testing During Scaling
+Create a performance test during scaling:
+cat > performance-test.yaml << 'EOF'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: storage-performance-test
+  namespace: storage-scaling-test
+spec:
+  template:
+    spec:
+      containers:
+      - name: performance-tester
+        image: registry.redhat.io/ubi8/ubi:latest
+        command: ["/bin/bash"]
+        args:
+        - -c
+        - |
+          echo "Starting storage performance test..."
+          
+          # Install required tools
+          yum install -y time
+          
+          cd /data
+          
+          # Write performance test
+          echo "Testing write performance..."
+          time dd if=/dev/zero of=write_test.dat bs=1M count=100 oflag=direct
+          
+          # Read performance test
+          echo "Testing read performance..."
+          time dd if=write_test.dat of=/dev/null bs=1M iflag=direct
+          
+          # Random I/O test
+          echo "Testing random I/O..."
+          for i in {1..10}; do
+            dd if=/dev/urandom of=random_$i.dat bs=1M count=10 2>/dev/null
+          done
+          
+          # Cleanup
+          rm -f write_test.dat random_*.dat
+          
+          echo "Performance test completed"
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-storage-pvc
+      restartPolicy: Never
+  backoffLimit: 1
+EOF
+Run the performance test:
+oc apply -f performance-test.yaml
+Monitor the performance test:
+oc logs -n storage-scaling-test job/storage-performance-test -f
+Troubleshooting Common Issues
+Issue 1: PVC Expansion Stuck in Pending State
+Symptoms: PVC shows expansion request but remains in pending state
+
+Solution:
+
+# Check storage class expansion capability
+oc get storageclass dynamic-ceph-rbd -o yaml | grep allowVolumeExpansion
+
+# Check PVC events
+oc describe pvc test-storage-pvc -n storage-scaling-test
+
+# Restart the pod to trigger filesystem expansion
+oc delete pod -n storage-scaling-test -l app=storage-test
+Issue 2: Storage Backend Not Responding
+Symptoms: Storage operations fail or timeout
+
+Solution:
+
+# Check Ceph cluster status
+oc get cephcluster -n openshift-storage
+
+# Check OSD status
+oc get pods -n openshift-storage | grep osd
+
+# Check storage cluster events
+oc get events -n openshift-storage --sort-by='.lastTimestamp'
+Issue 3: Insufficient Storage Space for Scaling
+Symptoms: Scaling fails due to insufficient backend storage
+
+Solution:
+
+# Check available storage in the cluster
+oc get cephblockpool -n openshift-storage -o yaml
+
+# Check node storage capacity
+oc get nodes -o custom-columns=NAME:.metadata.name,CAPACITY:.status.capacity.storage
+
+# Add more storage nodes if needed
+oc get machinesets -n openshift-machine-api
+Lab Cleanup
+Stop the monitoring scripts:
+pkill -f storage-monitor.sh
+pkill -f auto-storage-scaler.sh
+Delete test resources:
+oc delete project storage-scaling-test
+oc delete storageclass dynamic-ceph-rbd
+Clean up local files:
+rm -f storage-*.yaml storage-*.sh auto-storage-scaler.sh validate-scaling.sh performance-test.yaml scaling.log
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Configured OpenShift Data Foundation for dynamic storage scaling capabilities
+Implemented storage monitoring and alerting mechanisms to track storage usage
+Created and tested storage scaling scenarios using both manual and automated approaches
+Validated storage scaling operations through comprehensive testing and monitoring
+Performed performance testing during storage scaling operations
+Learned troubleshooting techniques for common storage scaling issues
+Why This Matters: Dynamic storage scaling is crucial for modern containerized applications that experience variable workloads. By implementing these techniques, you ensure that applications have adequate storage resources without over-provisioning, leading to cost optimization and improved resource utilization. This knowledge is essential for managing enterprise Kubernetes environments where storage demands can change rapidly based on business requirements.
+
+The skills you've developed in this lab are directly applicable to real-world scenarios where applications need to scale storage resources automatically based on demand, ensuring optimal performance and cost efficiency in production OpenShift environments.
