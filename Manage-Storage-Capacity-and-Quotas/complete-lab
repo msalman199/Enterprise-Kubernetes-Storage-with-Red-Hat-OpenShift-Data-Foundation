@@ -1,0 +1,525 @@
+Lab 9: Manage Storage Capacity and Quotas
+Objectives
+By the end of this lab, students will be able to:
+
+Configure storage quotas for Kubernetes namespaces using ResourceQuotas
+Monitor storage usage and capacity across different namespaces
+Implement dynamic storage provisioning with StorageClasses
+Adjust storage capacity based on monitoring data
+Test and validate storage quota enforcement
+Troubleshoot common storage capacity issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes concepts (pods, namespaces, persistent volumes)
+Familiarity with YAML configuration files
+Knowledge of Linux command-line operations
+Understanding of storage concepts (volumes, persistent storage)
+Experience with kubectl command-line tool
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines with Kubernetes pre-installed. Simply click Start Lab to access your environment - no need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+Ubuntu 22.04 LTS with Kubernetes 1.28+
+kubectl configured and ready to use
+Local storage provisioner pre-configured
+Monitoring tools installed (metrics-server)
+Task 1: Set Storage Quotas for Namespaces
+Subtask 1.1: Create Test Namespaces
+First, we'll create multiple namespaces to demonstrate storage quota management.
+
+Create the development namespace:
+kubectl create namespace development
+Create the production namespace:
+kubectl create namespace production
+Create the testing namespace:
+kubectl create namespace testing
+Verify namespace creation:
+kubectl get namespaces
+Subtask 1.2: Configure ResourceQuotas for Storage
+Now we'll create ResourceQuota objects to limit storage usage in each namespace.
+
+Create a ResourceQuota for the development namespace:
+Create a file named dev-storage-quota.yaml:
+
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: storage-quota
+  namespace: development
+spec:
+  hard:
+    requests.storage: "10Gi"
+    persistentvolumeclaims: "5"
+    count/storageclass.storage.k8s.io/standard: "3"
+Apply the quota:
+
+kubectl apply -f dev-storage-quota.yaml
+Create a ResourceQuota for the production namespace:
+Create a file named prod-storage-quota.yaml:
+
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: storage-quota
+  namespace: production
+spec:
+  hard:
+    requests.storage: "50Gi"
+    persistentvolumeclaims: "20"
+    count/storageclass.storage.k8s.io/standard: "15"
+Apply the quota:
+
+kubectl apply -f prod-storage-quota.yaml
+Create a ResourceQuota for the testing namespace:
+Create a file named test-storage-quota.yaml:
+
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: storage-quota
+  namespace: testing
+spec:
+  hard:
+    requests.storage: "5Gi"
+    persistentvolumeclaims: "3"
+    count/storageclass.storage.k8s.io/standard: "2"
+Apply the quota:
+
+kubectl apply -f test-storage-quota.yaml
+Subtask 1.3: Verify Storage Quotas
+Check quota status for all namespaces:
+kubectl get resourcequota --all-namespaces
+Get detailed quota information for development namespace:
+kubectl describe resourcequota storage-quota -n development
+Get detailed quota information for production namespace:
+kubectl describe resourcequota storage-quota -n production
+Get detailed quota information for testing namespace:
+kubectl describe resourcequota storage-quota -n testing
+Task 2: Monitor Storage Usage and Adjust Capacity
+Subtask 2.1: Create Test Workloads with Storage
+We'll create applications that use storage to test our quotas and monitoring.
+
+Create a PersistentVolumeClaim in the development namespace:
+Create a file named dev-pvc.yaml:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dev-app-storage
+  namespace: development
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 3Gi
+  storageClassName: standard
+Apply the PVC:
+
+kubectl apply -f dev-pvc.yaml
+Create a deployment that uses the PVC:
+Create a file named dev-app.yaml:
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-app
+  namespace: development
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dev-app
+  template:
+    metadata:
+      labels:
+        app: dev-app
+    spec:
+      containers:
+      - name: app
+        image: nginx:1.21
+        volumeMounts:
+        - name: storage
+          mountPath: /usr/share/nginx/html
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      volumes:
+      - name: storage
+        persistentVolumeClaim:
+          claimName: dev-app-storage
+Apply the deployment:
+
+kubectl apply -f dev-app.yaml
+Create multiple PVCs in production namespace:
+Create a file named prod-pvcs.yaml:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prod-database-storage
+  namespace: production
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: standard
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prod-logs-storage
+  namespace: production
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 15Gi
+  storageClassName: standard
+Apply the PVCs:
+
+kubectl apply -f prod-pvcs.yaml
+Subtask 2.2: Monitor Storage Usage
+Check current storage usage across namespaces:
+kubectl get pvc --all-namespaces
+Monitor quota usage in development namespace:
+kubectl describe resourcequota storage-quota -n development
+Monitor quota usage in production namespace:
+kubectl describe resourcequota storage-quota -n production
+Create a monitoring script to track storage usage:
+Create a file named monitor-storage.sh:
+
+#!/bin/bash
+
+echo "=== Storage Usage Monitoring ==="
+echo "Date: $(date)"
+echo ""
+
+for namespace in development production testing; do
+    echo "--- Namespace: $namespace ---"
+    echo "ResourceQuota Status:"
+    kubectl describe resourcequota storage-quota -n $namespace 2>/dev/null | grep -A 10 "Used"
+    echo ""
+    echo "PVCs in namespace:"
+    kubectl get pvc -n $namespace --no-headers 2>/dev/null | awk '{print $1 ": " $4}'
+    echo ""
+done
+
+echo "=== Node Storage Information ==="
+kubectl top nodes 2>/dev/null || echo "Metrics server not available"
+echo ""
+Make it executable and run:
+
+chmod +x monitor-storage.sh
+./monitor-storage.sh
+Subtask 2.3: Test Quota Enforcement
+Try to exceed the development namespace quota:
+Create a file named large-pvc.yaml:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: large-storage
+  namespace: development
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+  storageClassName: standard
+Apply and observe the result:
+
+kubectl apply -f large-pvc.yaml
+Check the PVC status:
+kubectl get pvc large-storage -n development
+kubectl describe pvc large-storage -n development
+Verify quota enforcement:
+kubectl describe resourcequota storage-quota -n development
+Subtask 2.4: Adjust Storage Capacity
+Based on monitoring data, we'll adjust quotas as needed.
+
+Increase development namespace quota:
+Update the dev-storage-quota.yaml file:
+
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: storage-quota
+  namespace: development
+spec:
+  hard:
+    requests.storage: "20Gi"
+    persistentvolumeclaims: "8"
+    count/storageclass.storage.k8s.io/standard: "5"
+Apply the updated quota:
+
+kubectl apply -f dev-storage-quota.yaml
+Verify the large PVC can now be created:
+kubectl get pvc large-storage -n development
+kubectl describe pvc large-storage -n development
+Monitor the updated quota usage:
+kubectl describe resourcequota storage-quota -n development
+Task 3: Test Dynamic Storage Provisioning
+Subtask 3.1: Create Custom StorageClass
+Create a custom StorageClass with specific parameters:
+Create a file named custom-storageclass.yaml:
+
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: fast-storage
+provisioner: kubernetes.io/host-path
+parameters:
+  type: DirectoryOrCreate
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+Apply the StorageClass:
+
+kubectl apply -f custom-storageclass.yaml
+Verify StorageClass creation:
+kubectl get storageclass
+kubectl describe storageclass fast-storage
+Subtask 3.2: Test Dynamic Provisioning
+Create a PVC using the custom StorageClass:
+Create a file named dynamic-pvc.yaml:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dynamic-storage
+  namespace: development
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+  storageClassName: fast-storage
+Apply the PVC:
+
+kubectl apply -f dynamic-pvc.yaml
+Monitor dynamic provisioning:
+kubectl get pvc dynamic-storage -n development -w
+Press Ctrl+C to stop watching after the PVC is bound.
+
+Verify the automatically created PersistentVolume:
+kubectl get pv
+kubectl describe pv $(kubectl get pvc dynamic-storage -n development -o jsonpath='{.spec.volumeName}')
+Subtask 3.3: Test Volume Expansion
+Expand the dynamically provisioned volume:
+Update the dynamic-pvc.yaml file:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dynamic-storage
+  namespace: development
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+  storageClassName: fast-storage
+Apply the updated PVC:
+
+kubectl apply -f dynamic-pvc.yaml
+Monitor the expansion process:
+kubectl get pvc dynamic-storage -n development
+kubectl describe pvc dynamic-storage -n development
+Subtask 3.4: Create Comprehensive Storage Test
+Create a comprehensive test deployment:
+Create a file named storage-test-app.yaml:
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-test
+  namespace: testing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storage-test
+  template:
+    metadata:
+      labels:
+        app: storage-test
+    spec:
+      containers:
+      - name: test-container
+        image: busybox:1.35
+        command: ["/bin/sh"]
+        args: ["-c", "while true; do echo $(date) >> /data/test.log; sleep 30; done"]
+        volumeMounts:
+        - name: test-storage
+          mountPath: /data
+        resources:
+          requests:
+            memory: "32Mi"
+            cpu: "25m"
+          limits:
+            memory: "64Mi"
+            cpu: "50m"
+      volumes:
+      - name: test-storage
+        persistentVolumeClaim:
+          claimName: test-app-storage
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: test-app-storage
+  namespace: testing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: fast-storage
+Apply the test application:
+
+kubectl apply -f storage-test-app.yaml
+Monitor the test application:
+kubectl get pods -n testing
+kubectl logs -f deployment/storage-test -n testing
+Press Ctrl+C to stop following logs.
+
+Verify data persistence:
+kubectl exec -n testing deployment/storage-test -- cat /data/test.log
+Troubleshooting Common Issues
+Issue 1: PVC Stuck in Pending State
+Symptoms: PVC remains in "Pending" status
+
+Solution:
+
+kubectl describe pvc <pvc-name> -n <namespace>
+kubectl get events -n <namespace> --sort-by='.lastTimestamp'
+Issue 2: Quota Exceeded Errors
+Symptoms: Cannot create new PVCs due to quota limits
+
+Solution:
+
+kubectl describe resourcequota -n <namespace>
+# Adjust quota or clean up unused PVCs
+kubectl delete pvc <unused-pvc> -n <namespace>
+Issue 3: StorageClass Not Found
+Symptoms: PVC cannot find specified StorageClass
+
+Solution:
+
+kubectl get storageclass
+# Verify StorageClass exists and is spelled correctly
+Lab Validation and Testing
+Validation Script
+Create a comprehensive validation script named validate-lab.sh:
+
+#!/bin/bash
+
+echo "=== Lab 9 Validation Script ==="
+echo ""
+
+# Check namespaces
+echo "1. Checking namespaces..."
+for ns in development production testing; do
+    if kubectl get namespace $ns &>/dev/null; then
+        echo "✓ Namespace $ns exists"
+    else
+        echo "✗ Namespace $ns missing"
+    fi
+done
+echo ""
+
+# Check ResourceQuotas
+echo "2. Checking ResourceQuotas..."
+for ns in development production testing; do
+    if kubectl get resourcequota storage-quota -n $ns &>/dev/null; then
+        echo "✓ ResourceQuota exists in $ns"
+        used=$(kubectl get resourcequota storage-quota -n $ns -o jsonpath='{.status.used.requests\.storage}')
+        hard=$(kubectl get resourcequota storage-quota -n $ns -o jsonpath='{.spec.hard.requests\.storage}')
+        echo "  Storage used: $used / $hard"
+    else
+        echo "✗ ResourceQuota missing in $ns"
+    fi
+done
+echo ""
+
+# Check StorageClasses
+echo "3. Checking StorageClasses..."
+if kubectl get storageclass fast-storage &>/dev/null; then
+    echo "✓ Custom StorageClass 'fast-storage' exists"
+else
+    echo "✗ Custom StorageClass 'fast-storage' missing"
+fi
+echo ""
+
+# Check PVCs
+echo "4. Checking PVCs..."
+total_pvcs=$(kubectl get pvc --all-namespaces --no-headers | wc -l)
+echo "✓ Total PVCs created: $total_pvcs"
+
+# Check dynamic provisioning
+echo ""
+echo "5. Checking dynamic provisioning..."
+if kubectl get pvc dynamic-storage -n development &>/dev/null; then
+    status=$(kubectl get pvc dynamic-storage -n development -o jsonpath='{.status.phase}')
+    echo "✓ Dynamic PVC status: $status"
+else
+    echo "✗ Dynamic PVC not found"
+fi
+
+echo ""
+echo "=== Validation Complete ==="
+Make it executable and run:
+
+chmod +x validate-lab.sh
+./validate-lab.sh
+Cleanup Instructions
+To clean up the lab environment:
+
+# Delete test applications
+kubectl delete deployment dev-app -n development
+kubectl delete deployment storage-test -n testing
+
+# Delete PVCs
+kubectl delete pvc --all -n development
+kubectl delete pvc --all -n production  
+kubectl delete pvc --all -n testing
+
+# Delete ResourceQuotas
+kubectl delete resourcequota storage-quota -n development
+kubectl delete resourcequota storage-quota -n production
+kubectl delete resourcequota storage-quota -n testing
+
+# Delete custom StorageClass
+kubectl delete storageclass fast-storage
+
+# Delete namespaces
+kubectl delete namespace development production testing
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Configured storage quotas for multiple Kubernetes namespaces using ResourceQuota objects, learning how to limit storage consumption and prevent resource exhaustion
+Monitored storage usage across different namespaces and created monitoring scripts to track capacity utilization in real-time
+Implemented dynamic storage provisioning by creating custom StorageClasses and testing automatic volume creation and expansion
+Tested quota enforcement by attempting to exceed limits and observing how Kubernetes prevents resource overconsumption
+Adjusted storage capacity based on monitoring data and changing requirements
+Why This Matters: Storage capacity management is crucial in production Kubernetes environments because:
+
+Cost Control: Prevents unlimited storage consumption that could lead to unexpected cloud bills
+Resource Planning: Helps administrators plan and allocate storage resources effectively across teams and applications
+Performance Optimization: Ensures storage resources are distributed appropriately to maintain application performance
+Compliance: Many organizations require storage quotas for regulatory compliance and resource governance
+These skills are essential for managing enterprise Kubernetes environments and are directly applicable to Red Hat OpenShift Data Foundation and other enterprise storage solutions. The techniques you've learned will help you maintain efficient, cost-effective, and well-governed storage infrastructure in production environments.
