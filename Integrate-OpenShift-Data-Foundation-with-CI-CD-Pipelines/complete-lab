@@ -1,0 +1,617 @@
+Lab 20: Integrate OpenShift Data Foundation with CI/CD Pipelines
+Objectives
+By the end of this lab, you will be able to:
+
+Configure a Jenkins pipeline that automatically provisions OpenShift Data Foundation-backed storage (StorageClass and PersistentVolumeClaim) as part of a deployment
+Deploy an application that mounts a dynamically provisioned Persistent Volume Claim and verify the pod binds and runs correctly
+Build a parameterized, multi-environment Jenkins pipeline that validates deployments, tests data persistence, and cleans up test resources
+Troubleshoot common PVC binding and pipeline validation failures in an OpenShift CI/CD context
+Prerequisites
+Before starting this lab, you should have:
+
+Access to an OpenShift cluster with OpenShift Data Foundation (ODF) installed and at least one Ceph-backed StorageClass available
+A running Jenkins instance deployed on OpenShift (via the jenkins-persistent template or equivalent), with the OpenShift Client Plugin and Pipeline Plugin installed
+The oc CLI installed and authenticated on your workstation or bastion host
+Basic familiarity with Jenkins Pipeline (Groovy) syntax and YAML
+Cluster permissions to create projects, StorageClasses, PVCs, and Deployments
+No additional package installation is required for this lab; all work is performed through the oc CLI and the Jenkins web console.
+
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with OpenShift cluster access. Simply click Start Lab to begin - no need to build your own VM or install software.
+
+Your lab environment includes:
+
+OpenShift cluster with Data Foundation installed
+Jenkins instance ready for configuration
+Command-line tools (oc, kubectl, git)
+Verify your environment before starting:
+
+# Confirm cluster access
+oc whoami
+
+# Confirm at least one ODF storage class exists
+oc get storageclass | grep -i ceph
+You should see your username printed, and at least one StorageClass with ceph in its provisioner name (for example ocs-storagecluster-ceph-rbd). Note the exact StorageClass name returned - you will reference it throughout this lab. If your environment uses a different name than the examples below, substitute your actual StorageClass name in every YAML block.
+
+Task 1: Provision Storage Automatically with a Jenkins Pipeline
+Subtask 1.1: Confirm Jenkins Is Ready
+Step 1: Verify Jenkins is running and accessible.
+
+# Check Jenkins pods
+oc get pods -n jenkins
+
+# Get the Jenkins route URL
+oc get route jenkins -n jenkins -o jsonpath='{.spec.host}'
+Open the printed hostname in a browser and log in with your OpenShift credentials (Jenkins uses OAuth login when ENABLE_OAUTH=true).
+
+Step 2: Confirm the OpenShift Client Plugin is available.
+
+In the Jenkins web console, go to Manage Jenkins > Plugins > Installed plugins and confirm OpenShift Client Plugin and Pipeline are listed. If they are missing, install them from the Available plugins tab and restart Jenkins when prompted.
+
+Deliverable: A screenshot or note confirming the Jenkins pod is Running and both plugins are installed.
+
+Subtask 1.2: Create a Storage Provisioning Pipeline
+Step 1: In Jenkins, click New Item, name it storage-provisioning-pipeline, select Pipeline, and click OK.
+
+Step 2: In the Pipeline section, select Pipeline script and paste the following. This pipeline creates a dedicated project and a PVC backed by your ODF StorageClass, then verifies it binds.
+
+pipeline {
+    agent any
+
+    environment {
+        PROJECT_NAME = 'storage-demo'
+        STORAGE_CLASS = 'ocs-storagecluster-ceph-rbd'
+    }
+
+    stages {
+        stage('Prepare Project') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        if (!openshift.selector('project', "${PROJECT_NAME}").exists()) {
+                            openshift.newProject("${PROJECT_NAME}")
+                        }
+                        echo "Using project: ${PROJECT_NAME}"
+                    }
+                }
+            }
+        }
+
+        stage('Create PVC') {
+            steps {
+                script {
+                    def pvcYaml = """
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: demo-pvc
+  namespace: ${PROJECT_NAME}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: ${STORAGE_CLASS}
+"""
+                    writeFile file: 'pvc.yaml', text: pvcYaml
+
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            openshift.apply('-f', 'pvc.yaml')
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Verify PVC Bound') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            def pvc = openshift.selector('pvc', 'demo-pvc')
+                            timeout(time: 3, unit: 'MINUTES') {
+                                pvc.untilEach(1) {
+                                    return it.object().status.phase == 'Bound'
+                                }
+                            }
+                            echo "PVC demo-pvc is Bound"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            cleanWs()
+        }
+    }
+}
+Step 3: Click Save, then click Build Now. Open Console Output and confirm the final logged line is PVC demo-pvc is Bound.
+
+Deliverable: A successful (blue/green) build of storage-provisioning-pipeline. Confirm from the CLI as well:
+
+oc get pvc demo-pvc -n storage-demo
+Expected output shows STATUS as Bound with CAPACITY of 1Gi.
+
+Task 2: Deploy an Application That Uses Pipeline-Provisioned Storage
+Subtask 2.1: Create the Application Deployment Pipeline
+Step 1: Create a new Pipeline job named app-deployment-with-storage.
+
+Step 2: Use the following pipeline script. It reuses the storage-demo project from Task 1, creates a second PVC for the application, deploys an Nginx workload that mounts it, and verifies the pod is running.
+
+pipeline {
+    agent any
+
+    environment {
+        PROJECT_NAME = 'storage-demo'
+        APP_NAME = 'web-app-with-storage'
+        STORAGE_SIZE = '2Gi'
+        STORAGE_CLASS = 'ocs-storagecluster-ceph-rbd'
+    }
+
+    stages {
+        stage('Create PVC') {
+            steps {
+                script {
+                    def pvcYaml = """
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${APP_NAME}-storage
+  namespace: ${PROJECT_NAME}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: ${STORAGE_SIZE}
+  storageClassName: ${STORAGE_CLASS}
+"""
+                    writeFile file: 'pvc.yaml', text: pvcYaml
+
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            openshift.apply('-f', 'pvc.yaml')
+
+                            def pvc = openshift.selector('pvc', "${APP_NAME}-storage")
+                            timeout(time: 3, unit: 'MINUTES') {
+                                pvc.untilEach(1) {
+                                    return it.object().status.phase == 'Bound'
+                                }
+                            }
+                            echo "PVC is bound and ready"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy Application') {
+            steps {
+                script {
+                    def deploymentYaml = """
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${APP_NAME}
+  namespace: ${PROJECT_NAME}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ${APP_NAME}
+  template:
+    metadata:
+      labels:
+        app: ${APP_NAME}
+    spec:
+      containers:
+      - name: web-server
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: web-storage
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: web-storage
+        persistentVolumeClaim:
+          claimName: ${APP_NAME}-storage
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${APP_NAME}-service
+  namespace: ${PROJECT_NAME}
+spec:
+  selector:
+    app: ${APP_NAME}
+  ports:
+  - port: 80
+    targetPort: 80
+"""
+                    writeFile file: 'deployment.yaml', text: deploymentYaml
+
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            openshift.apply('-f', 'deployment.yaml')
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            def dc = openshift.selector('deployment', "${APP_NAME}")
+                            dc.rollout().status()
+
+                            def pods = openshift.selector('pod', ['app': "${APP_NAME}"])
+                            timeout(time: 3, unit: 'MINUTES') {
+                                pods.untilEach(1) {
+                                    return it.object().status.phase == 'Running'
+                                }
+                            }
+                            echo "Application deployed successfully with persistent storage"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Test Storage Write') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        openshift.withProject("${PROJECT_NAME}") {
+                            def pods = openshift.selector('pod', ['app': "${APP_NAME}"])
+                            pods.withEach {
+                                it.exec('sh', '-c', 'echo "CI/CD Pipeline Test" > /usr/share/nginx/html/test.html')
+                                def result = it.exec('cat', '/usr/share/nginx/html/test.html')
+                                echo "Test file content: ${result.out}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Deployment with storage completed successfully!"
+        }
+        failure {
+            echo "Deployment failed. Check console output for details."
+        }
+        always {
+            cleanWs()
+        }
+    }
+}
+Step 3: Click Save, then Build Now. Confirm the console output ends with CI/CD Pipeline Test echoed back from the pod.
+
+Deliverable: Verify from the CLI that the pod is running and the file exists on the mounted volume:
+
+oc get pods -n storage-demo -l app=web-app-with-storage
+oc exec -n storage-demo deploy/web-app-with-storage -- cat /usr/share/nginx/html/test.html
+Expected output: pod status Running, and the command prints CI/CD Pipeline Test.
+
+Task 3: Build a Multi-Environment Pipeline with Validation and Cleanup
+Subtask 3.1: Create the Multi-Environment Pipeline
+Step 1: Create a new Pipeline job named multi-env-storage-pipeline.
+
+Step 2: Check This project is parameterized and add:
+
+Choice Parameter: ENVIRONMENT (Choices: dev, staging)
+String Parameter: APP_VERSION (Default: 1.0.0)
+This lab uses only dev and staging to keep resource usage and runtime manageable; the same pattern extends to a prod entry if your cluster has capacity.
+
+Step 3: Use the following complete pipeline script, which selects environment-specific settings, provisions storage, deploys the application, validates the rollout, runs a persistence check, and cleans up the environment project at the end of the run.
+
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ENVIRONMENT', choices: ['dev', 'staging'], description: 'Target environment')
+        string(name: 'APP_VERSION', defaultValue: '1.0.0', description: 'Application version')
+    }
+
+    environment {
+        APP_NAME = 'multi-env-app'
+        STORAGE_CLASS = 'ocs-storagecluster-ceph-rbd'
+    }
+
+    stages {
+        stage('Environment Setup') {
+            steps {
+                script {
+                    def envConfigs = [
+                        'dev': [
+                            'project' : 'storage-dev',
+                            'replicas': 1,
+                            'storage' : '1Gi'
+                        ],
+                        'staging': [
+                            'project' : 'storage-staging',
+                            'replicas': 2,
+                            'storage' : '2Gi'
+                        ]
+                    ]
+
+                    env.TARGET_PROJECT = envConfigs[params.ENVIRONMENT]['project']
+                    env.REPLICAS = envConfigs[params.ENVIRONMENT]['replicas'].toString()
+                    env.STORAGE_SIZE = envConfigs[params.ENVIRONMENT]['storage']
+
+                    echo "Deploying to ${params.ENVIRONMENT} environment"
+                    echo "Project: ${env.TARGET_PROJECT}, Replicas: ${env.REPLICAS}, Storage: ${env.STORAGE_SIZE}"
+                }
+            }
+        }
+
+        stage('Create Environment Project') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        if (!openshift.selector('project', "${env.TARGET_PROJECT}").exists()) {
+                            openshift.newProject("${env.TARGET_PROJECT}")
+                            echo "Created project: ${env.TARGET_PROJECT}"
+                        } else {
+                            echo "Using existing project: ${env.TARGET_PROJECT}"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy Storage') {
+            steps {
+                script {
+                    def pvcYaml = """
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${APP_NAME}-storage-${params.ENVIRONMENT}
+  namespace: ${env.TARGET_PROJECT}
+  labels:
+    app: ${APP_NAME}
+    environment: ${params.ENVIRONMENT}
+    version: ${params.APP_VERSION}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: ${env.STORAGE_SIZE}
+  storageClassName: ${STORAGE_CLASS}
+"""
+                    writeFile file: 'env-pvc.yaml', text: pvcYaml
+
+                    openshift.withCluster() {
+                        openshift.withProject("${env.TARGET_PROJECT}") {
+                            openshift.apply('-f', 'env-pvc.yaml')
+
+                            def pvc = openshift.selector('pvc', "${APP_NAME}-storage-${params.ENVIRONMENT}")
+                            timeout(time: 3, unit: 'MINUTES') {
+                                pvc.untilEach(1) {
+                                    return it.object().status.phase == 'Bound'
+                                }
+                            }
+                            echo "PVC created and bound for ${params.ENVIRONMENT}"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy Application') {
+            steps {
+                script {
+                    def deploymentYaml = """
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${APP_NAME}-${params.ENVIRONMENT}
+  namespace: ${env.TARGET_PROJECT}
+  labels:
+    app: ${APP_NAME}
+    environment: ${params.ENVIRONMENT}
+    version: ${params.APP_VERSION}
+spec:
+  replicas: ${env.REPLICAS}
+  selector:
+    matchLabels:
+      app: ${APP_NAME}
+      environment: ${params.ENVIRONMENT}
+  template:
+    metadata:
+      labels:
+        app: ${APP_NAME}
+        environment: ${params.ENVIRONMENT}
+        version: ${params.APP_VERSION}
+    spec:
+      containers:
+      - name: app
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: app-storage
+          mountPath: /usr/share/nginx/html
+        env:
+        - name: ENVIRONMENT
+          value: "${params.ENVIRONMENT}"
+        - name: VERSION
+          value: "${params.APP_VERSION}"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      volumes:
+      - name: app-storage
+        persistentVolumeClaim:
+          claimName: ${APP_NAME}-storage-${params.ENVIRONMENT}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${APP_NAME}-service-${params.ENVIRONMENT}
+  namespace: ${env.TARGET_PROJECT}
+spec:
+  selector:
+    app: ${APP_NAME}
+    environment: ${params.ENVIRONMENT}
+  ports:
+  - port: 80
+    targetPort: 80
+"""
+                    writeFile file: 'env-deployment.yaml', text: deploymentYaml
+
+                    openshift.withCluster() {
+                        openshift.withProject("${env.TARGET_PROJECT}") {
+                            openshift.apply('-f', 'env-deployment.yaml')
+
+                            def deployment = openshift.selector('deployment', "${APP_NAME}-${params.ENVIRONMENT}")
+                            deployment.rollout().status()
+
+                            echo "Application deployed to ${params.ENVIRONMENT} with ${env.REPLICAS} replicas"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Validate Deployment') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        openshift.withProject("${env.TARGET_PROJECT}") {
+                            // Confirm all replicas are Running
+                            def pods = openshift.selector('pod', ['app': "${APP_NAME}", 'environment': "${params.ENVIRONMENT}"])
+                            timeout(time: 3, unit: 'MINUTES') {
+                                pods.untilEach(env.REPLICAS as Integer) {
+                                    return it.object().status.phase == 'Running'
+                                }
+                            }
+                            echo "All ${env.REPLICAS} replicas are Running"
+
+                            // Confirm the PVC backing storage is Bound
+                            def pvc = openshift.selector('pvc', "${APP_NAME}-storage-${params.ENVIRONMENT}")
+                            def pvcObj = pvc.object()
+                            if (pvcObj.status.phase != 'Bound') {
+                                error "Storage validation failed: PVC is not Bound (status: ${pvcObj.status.phase})"
+                            }
+                            echo "Verified storage is mounted and PVC is Bound"
+
+                            // Confirm the volume is actually mounted inside each pod
+                            pods.withEach {
+                                def mountCheck = it.exec('sh', '-c', 'mount | grep /usr/share/nginx/html || echo NOT_MOUNTED')
+                                echo "Mount check: ${mountCheck.out}"
+                                if (mountCheck.out.contains('NOT_MOUNTED')) {
+                                    error "Volume mount verification failed for pod"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Post-Deployment Test') {
+            steps {
+                script {
+                    openshift.withCluster() {
+                        openshift.withProject("${env.TARGET_PROJECT}") {
+                            def pods = openshift.selector('pod', ['app': "${APP_NAME}", 'environment': "${params.ENVIRONMENT}"])
+                            pods.withEach {
+                                it.exec('sh', '-c', "echo 'health-check-${params.APP_VERSION}' > /usr/share/nginx/html/health.txt")
+                                def result = it.exec('cat', '/usr/share/nginx/html/health.txt')
+                                echo "Post-deployment health check: ${result.out}"
+                                if (!result.out.contains('health-check')) {
+                                    error "Post-deployment test failed for ${params.ENVIRONMENT}"
+                                }
+                            }
+                            echo "Post-deployment test passed for ${params.ENVIRONMENT}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            script {
+                echo "Pipeline failed for ${params.ENVIRONMENT}. Rolling back deployment."
+                openshift.withCluster() {
+                    openshift.withProject("${env.TARGET_PROJECT}") {
+                        if (openshift.selector('deployment', "${APP_NAME}-${params.ENVIRONMENT}").exists()) {
+                            openshift.selector('deployment', "${APP_NAME}-${params.ENVIRONMENT}").delete()
+                            echo "Rolled back (deleted) deployment ${APP_NAME}-${params.ENVIRONMENT}"
+                        }
+                    }
+                }
+            }
+        }
+        always {
+            script {
+                // Environment-specific cleanup: dev is torn down automatically,
+                // staging is left running for manual inspection.
+                if (params.ENVIRONMENT == 'dev') {
+                    openshift.withCluster() {
+                        if (openshift.selector('project', "${env.TARGET_PROJECT}").exists()) {
+                            echo "Cleaning up dev project ${env.TARGET_PROJECT}"
+                            openshift.selector('project', "${env.TARGET_PROJECT}").delete()
+                        }
+                    }
+                } else {
+                    echo "Leaving ${env.TARGET_PROJECT} running for manual review (environment: ${params.ENVIRONMENT})"
+                }
+                cleanWs()
+            }
+        }
+    }
+}
+Step 4: Click Save. Run the job once with ENVIRONMENT=dev and once with ENVIRONMENT=staging using Build with Parameters.
+
+Deliverable: For the dev run, confirm the console output shows All 1 replicas are Running, Verified storage is mounted and PVC is Bound, and Post-deployment test passed for dev, and confirm the storage-dev project is removed afterward:
+
+oc get project storage-dev
+Expected output: Error from server (NotFound), confirming automatic cleanup ran.
+
+For the staging run, confirm the project persists for inspection:
+
+oc get pods -n storage-staging -l app=multi-env-app
+oc get pvc -n storage-staging
+Expected output: two Running pods and one Bound PVC of size 2Gi.
+
+Subtask 3.2: Manually Clean Up the Staging Environment
+Since the pipeline intentionally leaves staging running for review, remove it once you have finished inspecting it:
+
+oc delete project storage-staging
+Confirm removal:
+
+oc get project storage-staging
+Expected output: Error from server (NotFound).
+
+Expected Outcomes
+A Jenkins pipeline (storage-provisioning-pipeline) that reliably creates and validates a Bound PVC against an ODF StorageClass
+A working application deployment pipeline (app-deployment-with-storage) that mounts a dynamically provisioned PVC and confirms read/write access from inside the pod
+A parameterized, multi-environment pipeline (multi-env-storage-pipeline) that validates rollout status, verifies the storage mount inside each pod, runs a post-deployment health check, rolls back on failure, and cleans up ephemeral (dev) environments automatically
+Troubleshooting
+Issue 1: PVC stays in Pending state instead of Bound Symptom: The Verify PVC Bound or Deploy Storage stage times out after 3 minutes. Diagnostic hint: Run oc describe pvc <pvc-name> -n <project> and check the Events section for provisioning errors; also confirm the StorageClass name in your YAML exactly matches oc get storageclass output, since a typo silently produces a non-binding PVC.
+
+Issue 2: openshift.exec calls fail with permission or "pod not found" errors Symptom: The Validate Deployment or Post-Deployment Test stage errors out when running it.exec(...). Diagnostic hint: Confirm the Jenkins service account has the edit role in the target project (oc get rolebinding -n <project>) and that the pod selector labels (app, environment) match what was set in the Deployment's pod template exactly.
+
+Conclusion
+In this lab, you built three progressively more complete Jenkins pipelines that integrate OpenShift Data Foundation storage into a CI/CD workflow: one that provisions and validates a PVC in isolation, one that deploys a stateful application against that storage and verifies data can be written, and one that adds multi-environment parameterization, mount-level validation, a post-deployment health check, automatic rollback on failure, and environment-aware cleanup. Along the way you practiced verifying storage class and PVC state directly with oc, confirming that pipeline logic matches actual cluster state rather than trusting pipeline output alone. Before moving on, make sure you have deleted the storage-staging project as shown in Subtask 3.2 and confirmed no storage-demo resources remain from Tasks 1 and 2 (oc delete project storage-demo if still present), so your cluster is left clean. From here, natural next steps include extending the multi-environment pipeline with a real prod configuration guarded by manual approval, adding automated storage capacity alerts, and wiring these pipelines into a Git-triggered webhook for true continuous deployment.
