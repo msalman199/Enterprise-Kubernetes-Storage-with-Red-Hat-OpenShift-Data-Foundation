@@ -1,0 +1,498 @@
+Lab 11: Set Up External Storage Integration for OpenShift
+Objectives
+By the end of this lab, students will be able to:
+
+Configure external storage sources with OpenShift Data Foundation
+Set up external storage integrations using Rook and other storage plugins
+Attach external storage to OpenShift workloads
+Understand the architecture and benefits of external storage integration
+Implement persistent storage solutions for containerized applications
+Troubleshoot common external storage integration issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Kubernetes concepts (pods, services, persistent volumes)
+Familiarity with OpenShift cluster administration
+Knowledge of storage concepts (block storage, file systems, persistent volumes)
+Experience with YAML configuration files
+Understanding of container orchestration principles
+Access to command-line interface tools
+Lab Environment
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with OpenShift cluster access. Simply click Start Lab to begin - no need to build your own virtual machines or configure the environment from scratch.
+
+Your lab environment includes:
+
+OpenShift 4.12+ cluster with admin access
+Pre-installed OpenShift CLI (oc)
+Kubectl command-line tool
+Sample applications for testing
+Simulated external storage systems
+Task 1: Set Up External Storage Integrations Using Rook
+Subtask 1.1: Install Rook Operator
+First, we'll install the Rook operator which will manage our external storage integration.
+
+Create the Rook namespace and operator
+# Create the Rook system namespace
+oc create namespace rook-ceph-system
+
+# Apply the Rook common resources
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rook-ceph
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: cephclusters.ceph.rook.io
+spec:
+  group: ceph.rook.io
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+          status:
+            type: object
+  scope: Namespaced
+  names:
+    plural: cephclusters
+    singular: cephcluster
+    kind: CephCluster
+EOF
+Deploy the Rook Ceph operator
+# Download and apply the Rook operator manifest
+curl -L https://raw.githubusercontent.com/rook/rook/v1.12.0/deploy/examples/operator-openshift.yaml | oc apply -f -
+
+# Verify the operator is running
+oc get pods -n rook-ceph-system
+Wait for the operator to be ready
+# Check operator status
+oc wait --for=condition=Ready pod -l app=rook-ceph-operator -n rook-ceph-system --timeout=300s
+Subtask 1.2: Configure External Ceph Cluster Connection
+Now we'll configure the connection to an external Ceph storage cluster.
+
+Create external cluster configuration
+# Create the external cluster secret
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rook-ceph-mon
+  namespace: rook-ceph
+type: Opaque
+data:
+  # Base64 encoded monitor endpoints (example values)
+  mon-endpoints: bW9uLWE9MTkyLjE2OC4xLjEwOjY3ODksIG1vbi1iPTE5Mi4xNjguMS4xMTo2Nzg5
+  mon-secret: QVFBdVZXUmZVQ0JhQWhBQWNHbEFqVnBSWXNRUUJBQUFBQT09
+EOF
+Create external cluster configuration
+cat << EOF | oc apply -f -
+apiVersion: ceph.rook.io/v1
+kind: CephCluster
+metadata:
+  name: rook-ceph-external
+  namespace: rook-ceph
+spec:
+  external:
+    enable: true
+  dataDirHostPath: /var/lib/rook
+  mon:
+    count: 3
+    allowMultiplePerNode: false
+  cephVersion:
+    image: quay.io/ceph/ceph:v17.2.0
+  skipUpgradeChecks: false
+  continueUpgradeAfterChecksEvenIfNotHealthy: false
+  mgr:
+    count: 1
+  dashboard:
+    enabled: true
+    ssl: true
+  crashCollector:
+    disable: false
+  storage:
+    useAllNodes: false
+    useAllDevices: false
+EOF
+Verify external cluster connection
+# Check cluster status
+oc get cephcluster -n rook-ceph
+oc describe cephcluster rook-ceph-external -n rook-ceph
+Subtask 1.3: Create Storage Classes for External Storage
+Create RBD (Block) Storage Class
+cat << EOF | oc apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rook-ceph-block-external
+provisioner: rook-ceph.rbd.csi.ceph.com
+parameters:
+  clusterID: rook-ceph
+  pool: replicapool
+  imageFormat: "2"
+  imageFeatures: layering
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+  csi.storage.k8s.io/fstype: ext4
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+EOF
+Create CephFS (File) Storage Class
+cat << EOF | oc apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rook-cephfs-external
+provisioner: rook-ceph.cephfs.csi.ceph.com
+parameters:
+  clusterID: rook-ceph
+  fsName: myfs
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-cephfs-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-cephfs-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-cephfs-node
+  csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+EOF
+Verify storage classes
+# List all storage classes
+oc get storageclass
+
+# Check specific external storage classes
+oc describe storageclass rook-ceph-block-external
+oc describe storageclass rook-cephfs-external
+Task 2: Attach External Storage to OpenShift Workloads
+Subtask 2.1: Create Persistent Volume Claims
+Create a block storage PVC
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: block-pvc-external
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: rook-ceph-block-external
+EOF
+Create a file storage PVC
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: file-pvc-external
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: rook-cephfs-external
+EOF
+Verify PVC creation and binding
+# Check PVC status
+oc get pvc -n default
+
+# Get detailed information
+oc describe pvc block-pvc-external -n default
+oc describe pvc file-pvc-external -n default
+Subtask 2.2: Deploy Applications Using External Storage
+Deploy a database application with block storage
+cat << EOF | oc apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql-external-storage
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql-external
+  template:
+    metadata:
+      labels:
+        app: mysql-external
+    spec:
+      containers:
+      - name: mysql
+        image: mysql:8.0
+        env:
+        - name: MYSQL_ROOT_PASSWORD
+          value: "rootpassword"
+        - name: MYSQL_DATABASE
+          value: "testdb"
+        ports:
+        - containerPort: 3306
+        volumeMounts:
+        - name: mysql-storage
+          mountPath: /var/lib/mysql
+      volumes:
+      - name: mysql-storage
+        persistentVolumeClaim:
+          claimName: block-pvc-external
+EOF
+Deploy a web application with shared file storage
+cat << EOF | oc apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-shared-storage
+  namespace: default
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: nginx-shared
+  template:
+    metadata:
+      labels:
+        app: nginx-shared
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.21
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: shared-content
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: shared-content
+        persistentVolumeClaim:
+          claimName: file-pvc-external
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-shared-service
+  namespace: default
+spec:
+  selector:
+    app: nginx-shared
+  ports:
+  - port: 80
+    targetPort: 80
+  type: ClusterIP
+EOF
+Verify application deployments
+# Check deployment status
+oc get deployments -n default
+
+# Check pod status
+oc get pods -n default
+
+# Verify storage mounts
+oc describe pod -l app=mysql-external -n default
+oc describe pod -l app=nginx-shared -n default
+Subtask 2.3: Test External Storage Functionality
+Test database persistence
+# Get MySQL pod name
+MYSQL_POD=$(oc get pods -l app=mysql-external -o jsonpath='{.items[0].metadata.name}')
+
+# Connect to MySQL and create test data
+oc exec -it $MYSQL_POD -- mysql -u root -prootpassword -e "
+CREATE TABLE testdb.users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100),
+  email VARCHAR(100)
+);
+INSERT INTO testdb.users (name, email) VALUES ('John Doe', 'john@example.com');
+SELECT * FROM testdb.users;
+"
+Test shared file storage
+# Get one of the nginx pod names
+NGINX_POD=$(oc get pods -l app=nginx-shared -o jsonpath='{.items[0].metadata.name}')
+
+# Create content in shared storage
+oc exec -it $NGINX_POD -- bash -c "echo '<h1>Shared Content from External Storage</h1>' > /usr/share/nginx/html/index.html"
+
+# Verify content is accessible from all pods
+for pod in $(oc get pods -l app=nginx-shared -o jsonpath='{.items[*].metadata.name}'); do
+  echo "Content from pod $pod:"
+  oc exec $pod -- cat /usr/share/nginx/html/index.html
+done
+Test storage expansion
+# Expand the block PVC
+oc patch pvc block-pvc-external -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
+
+# Monitor expansion progress
+oc get pvc block-pvc-external -w
+Subtask 2.4: Configure Storage Monitoring and Alerts
+Create storage monitoring configuration
+cat << EOF | oc apply -f -
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storage-monitoring-config
+  namespace: rook-ceph
+data:
+  monitoring.yaml: |
+    apiVersion: monitoring.coreos.com/v1
+    kind: ServiceMonitor
+    metadata:
+      name: rook-ceph-external-monitor
+      namespace: rook-ceph
+    spec:
+      selector:
+        matchLabels:
+          app: rook-ceph-mon
+      endpoints:
+      - port: http-metrics
+        path: /metrics
+        interval: 30s
+EOF
+Set up storage alerts
+cat << EOF | oc apply -f -
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: external-storage-alerts
+  namespace: rook-ceph
+spec:
+  groups:
+  - name: external-storage.rules
+    rules:
+    - alert: ExternalStorageDown
+      expr: up{job="rook-ceph-mon"} == 0
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: "External storage cluster is down"
+        description: "External Ceph storage cluster has been down for more than 5 minutes"
+    - alert: ExternalStorageHighUsage
+      expr: ceph_cluster_total_used_bytes / ceph_cluster_total_bytes > 0.8
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "External storage usage is high"
+        description: "External storage cluster usage is above 80%"
+EOF
+Troubleshooting Common Issues
+Issue 1: PVC Stuck in Pending State
+Symptoms: PVC remains in Pending state and doesn't bind to a PV
+
+Solution:
+
+# Check storage class availability
+oc get storageclass
+
+# Check CSI driver pods
+oc get pods -n rook-ceph | grep csi
+
+# Check events for more details
+oc describe pvc <pvc-name>
+Issue 2: External Cluster Connection Failed
+Symptoms: Rook operator cannot connect to external Ceph cluster
+
+Solution:
+
+# Verify monitor endpoints
+oc get secret rook-ceph-mon -n rook-ceph -o yaml
+
+# Check network connectivity
+oc exec -it <rook-operator-pod> -n rook-ceph-system -- ping <monitor-ip>
+
+# Verify Ceph cluster health
+oc exec -it <rook-operator-pod> -n rook-ceph-system -- ceph -s
+Issue 3: Storage Performance Issues
+Symptoms: Slow I/O operations on external storage
+
+Solution:
+
+# Check storage class parameters
+oc describe storageclass <storage-class-name>
+
+# Monitor storage metrics
+oc exec -it <ceph-pod> -n rook-ceph -- ceph osd perf
+
+# Verify network latency
+oc exec -it <app-pod> -- dd if=/dev/zero of=/mnt/test bs=1M count=100
+Verification and Testing
+Verification Checklist
+Verify Rook operator installation
+oc get pods -n rook-ceph-system
+oc get crd | grep ceph
+Verify external cluster connection
+oc get cephcluster -n rook-ceph
+oc describe cephcluster rook-ceph-external -n rook-ceph
+Verify storage classes
+oc get storageclass | grep rook
+Verify PVC binding
+oc get pvc -A
+Verify application functionality
+oc get pods -l app=mysql-external
+oc get pods -l app=nginx-shared
+Performance Testing
+Test block storage performance
+# Run fio benchmark in MySQL pod
+MYSQL_POD=$(oc get pods -l app=mysql-external -o jsonpath='{.items[0].metadata.name}')
+oc exec -it $MYSQL_POD -- fio --name=test --ioengine=libaio --iodepth=1 --rw=randwrite --bs=4k --direct=1 --size=1G --numjobs=1 --runtime=60 --group_reporting --filename=/var/lib/mysql/testfile
+Test file storage performance
+# Run file I/O test in nginx pod
+NGINX_POD=$(oc get pods -l app=nginx-shared -o jsonpath='{.items[0].metadata.name}')
+oc exec -it $NGINX_POD -- dd if=/dev/zero of=/usr/share/nginx/html/testfile bs=1M count=100 oflag=direct
+Best Practices
+Security Best Practices
+Use secrets for sensitive configuration
+# Store Ceph keys in secrets
+oc create secret generic ceph-admin-key --from-literal=key=<admin-key> -n rook-ceph
+Implement RBAC for storage access
+cat << EOF | oc apply -f -
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: storage-user
+  namespace: default
+rules:
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list", "create", "delete"]
+EOF
+Performance Best Practices
+Configure appropriate storage classes for workload types
+Use block storage for databases and file storage for shared content
+Monitor storage performance and adjust parameters as needed
+Implement proper backup and disaster recovery procedures
+Operational Best Practices
+Regular monitoring of storage health
+Automated alerting for storage issues
+Regular testing of backup and restore procedures
+Documentation of storage configurations and procedures
+Conclusion
+In this lab, you have successfully:
+
+Configured external storage integration using Rook operator to connect OpenShift with external Ceph storage clusters
+Set up storage classes for both block and file storage types to provide flexible storage options
+Deployed applications that utilize external storage, demonstrating both database workloads with block storage and web applications with shared file storage
+Implemented monitoring and alerting for external storage systems to ensure operational visibility
+Tested storage functionality including persistence, sharing, and expansion capabilities
+Why This Matters: External storage integration is crucial for enterprise OpenShift deployments because it:
+
+Provides scalable storage solutions that can grow beyond cluster boundaries
+Enables data persistence across cluster upgrades and node failures
+Supports diverse workload requirements with different storage types and performance characteristics
+Facilitates disaster recovery by separating compute and storage layers
+Reduces costs by leveraging existing storage infrastructure investments
+The skills you've learned in this lab are essential for managing production OpenShift environments where reliable, scalable, and performant storage is critical for business applications. Understanding how to integrate external storage systems ensures that your containerized applications can meet enterprise-grade requirements for data persistence, availability, and performance.
+
+This knowledge directly applies to the Enterprise Kubernetes Storage with Red Hat OpenShift Data Foundation certification and prepares you for real-world scenarios where you'll need to design and implement comprehensive storage solutions for containerized workloads.
