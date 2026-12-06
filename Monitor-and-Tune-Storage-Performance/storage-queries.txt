@@ -1,0 +1,17 @@
+# Storage IOPS Monitoring
+rate(ceph_osd_op_r_total[5m]) + rate(ceph_osd_op_w_total[5m])
+
+# Storage Latency Monitoring
+ceph_osd_op_r_latency_sum / ceph_osd_op_r_latency_count
+
+# Storage Throughput Monitoring
+rate(ceph_osd_op_r_bytes[5m]) + rate(ceph_osd_op_w_bytes[5m])
+
+# Storage Utilization
+(ceph_cluster_total_used_bytes / ceph_cluster_total_bytes) * 100
+
+# PVC Usage by Namespace
+sum(kubelet_volume_stats_used_bytes) by (namespace, persistentvolumeclaim)
+
+# Storage Pool Performance
+rate(ceph_pool_rd_bytes[5m]) + rate(ceph_pool_wr_bytes[5m])

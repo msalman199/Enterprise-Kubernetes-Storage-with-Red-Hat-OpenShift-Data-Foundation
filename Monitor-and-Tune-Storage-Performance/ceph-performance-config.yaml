@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rook-config-override
+  namespace: openshift-storage
+data:
+  config: |
+    [global]
+    osd_op_queue = wpq
+    osd_op_queue_cut_off = high
+    osd_max_backfills = 1
+    osd_recovery_max_active = 1
+    osd_recovery_op_priority = 1
+
+    [osd]
+    osd_memory_target = 4294967296
+    osd_op_num_threads_per_shard = 2
+    osd_op_num_shards = 8
+
+    [client]
+    rbd_cache = true
+    rbd_cache_size = 268435456
+    rbd_cache_max_dirty = 134217728
+    rbd_cache_target_dirty = 67108864
+    rbd_cache_writethrough_until_flush = false

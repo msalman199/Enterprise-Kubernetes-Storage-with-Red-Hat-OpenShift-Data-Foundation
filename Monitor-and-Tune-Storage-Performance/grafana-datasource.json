@@ -1,0 +1,12 @@
+{
+  "name": "ODF-Prometheus",
+  "type": "prometheus",
+  "url": "https://prometheus-k8s.openshift-monitoring.svc.cluster.local:9091",
+  "access": "proxy",
+  "basicAuth": false,
+  "isDefault": true,
+  "jsonData": {
+    "timeInterval": "30s",
+    "httpMethod": "GET"
+  }
+}

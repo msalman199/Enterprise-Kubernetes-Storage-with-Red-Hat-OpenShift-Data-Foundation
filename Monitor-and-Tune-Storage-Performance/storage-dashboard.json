@@ -1,0 +1,56 @@
+{
+  "dashboard": {
+    "id": null,
+    "title": "OpenShift Data Foundation Performance",
+    "tags": ["storage", "odf", "performance"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "id": 1,
+        "title": "Storage IOPS",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "sum(rate(ceph_osd_op_r_total[5m]) + rate(ceph_osd_op_w_total[5m]))",
+            "legendFormat": "Total IOPS"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+      },
+      {
+        "id": 2,
+        "title": "Storage Latency",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "avg(ceph_osd_op_r_latency_sum / ceph_osd_op_r_latency_count)",
+            "legendFormat": "Read Latency"
+          },
+          {
+            "expr": "avg(ceph_osd_op_w_latency_sum / ceph_osd_op_w_latency_count)",
+            "legendFormat": "Write Latency"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+      },
+      {
+        "id": 3,
+        "title": "Storage Throughput",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "sum(rate(ceph_osd_op_r_bytes[5m]))",
+            "legendFormat": "Read Throughput"
+          },
+          {
+            "expr": "sum(rate(ceph_osd_op_w_bytes[5m]))",
+            "legendFormat": "Write Throughput"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 }
+      }
+    ],
+    "time": { "from": "now-1h", "to": "now" },
+    "refresh": "30s"
+  }
+}

@@ -1,0 +1,7 @@
+=== Snapshot taken at Sun Dec  6 05:04:19 UTC 2026 ===
+
+--- ceph osd perf ---
+
+--- ceph status ---
+
+--- ceph -s json (read/write bytes per sec) ---

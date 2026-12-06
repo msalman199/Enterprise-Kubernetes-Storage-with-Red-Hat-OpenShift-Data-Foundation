@@ -1,0 +1,11 @@
+CEPH_MGR_POD=
+CEPH_MGR_DEPLOY=deployment/
+=== Performance Comparison Report ===
+
+--- Baseline fio output ---
+
+--- Baseline snapshot (ceph status excerpt) ---
+
+--- Optimized snapshot (ceph status excerpt) ---
+
+=== Live Ceph Cluster Status ===

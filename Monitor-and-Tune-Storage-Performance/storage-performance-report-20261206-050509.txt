@@ -1,0 +1,34 @@
+# OpenShift Data Foundation Performance Tuning Report
+
+## Executive Summary
+This report documents the storage performance monitoring and tuning activities
+performed on the OpenShift Data Foundation cluster in Lab 19.
+
+## Optimizations Applied
+
+### 1. Ceph Configuration Tuning
+- Adjusted OSD operation queue settings (wpq, high cutoff)
+- Reduced backfill/recovery concurrency to limit contention during rebalance
+- Set explicit OSD memory targets and op-thread sharding
+- Enabled and sized RBD client-side caching
+
+### 2. Storage Class Optimization
+- Created a high-IOPS storage class with noatime/nodiratime mount options
+- Used ext4 with discard support for faster block reclamation
+
+## Baseline fio Results
+
+
+## Optimized fio Results
+
+
+## Detailed Comparison
+
+
+## Final Cluster Health Check
+
+
+## Recommendations
+- Re-run this test suite after any Ceph version upgrade to confirm tuning still applies.
+- Track IOPS and latency trends over time in Grafana rather than relying on single snapshots.
+- Validate tuning changes against real application workloads, not only synthetic fio tests.

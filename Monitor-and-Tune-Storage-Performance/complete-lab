@@ -1,0 +1,521 @@
+Lab 19: Monitor and Tune Storage Performance
+Objectives
+By the end of this lab, you will be able to:
+
+Configure and use Prometheus to monitor OpenShift Data Foundation storage metrics
+Set up Grafana dashboards to visualize storage performance data
+Analyze storage performance bottlenecks and identify optimization opportunities
+Implement storage tuning strategies based on performance insights
+Validate the impact of performance optimizations using real-time metrics and a written report
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes and OpenShift concepts
+Familiarity with storage concepts (IOPS, throughput, latency)
+Knowledge of YAML configuration files
+Experience with command-line interfaces
+Understanding of monitoring and observability concepts
+Completed previous labs on OpenShift Data Foundation basics
+Your lab environment includes an OpenShift cluster with Data Foundation installed, the Prometheus monitoring stack, Grafana, and pre-configured storage classes. All tools used in this lab (oc, jq, awk, curl) are pre-installed in the provided environment. If jq is missing, install it before starting:
+
+sudo yum install -y jq || sudo apt-get install -y jq
+Confirm you are logged in to the cluster before proceeding:
+
+oc whoami
+oc project openshift-storage
+Task 1: Set Up Storage Performance Monitoring with Prometheus
+Subtask 1.1: Verify Prometheus and ODF Metrics Collection
+Check Prometheus deployment status:
+oc get pods -n openshift-monitoring | grep prometheus
+Verify storage-related ServiceMonitors are configured:
+oc get servicemonitor -n openshift-storage
+Identify the active ceph-mgr pod and save it to a reusable environment file.
+Because this lab spans multiple tasks and possibly multiple shell sessions, do not rely on an in-memory shell variable alone. Persist the pod name to a file on disk so it can be reloaded at any point in the lab, including after a terminal restart.
+
+oc get pods -n openshift-storage -l app=rook-ceph-mgr
+cat > lab-env.sh << 'EOF'
+#!/bin/bash
+# Reusable environment loader for Lab 19
+export CEPH_MGR_POD=$(oc get pods -n openshift-storage -l app=rook-ceph-mgr -o jsonpath='{.items[0].metadata.name}')
+export CEPH_MGR_DEPLOY="deployment/$(oc get deployment -n openshift-storage -l app=rook-ceph-mgr -o jsonpath='{.items[0].metadata.name}')"
+echo "CEPH_MGR_POD=$CEPH_MGR_POD"
+echo "CEPH_MGR_DEPLOY=$CEPH_MGR_DEPLOY"
+EOF
+chmod +x lab-env.sh
+source lab-env.sh
+Deliverable: Running source lab-env.sh prints non-empty values for CEPH_MGR_POD and CEPH_MGR_DEPLOY. From this point forward, every task in this lab begins by running source lab-env.sh to guarantee the variables are set in the current shell, even after a session restart.
+
+Subtask 1.2: Configure Custom Storage Metrics Collection
+Create a custom ServiceMonitor configuration:
+cat > storage-metrics-monitor.yaml << 'EOF'
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: odf-performance-monitor
+  namespace: openshift-storage
+  labels:
+    app: odf-monitoring
+spec:
+  selector:
+    matchLabels:
+      app: rook-ceph-mgr
+  endpoints:
+  - port: http-metrics
+    interval: 30s
+    path: /metrics
+    scheme: http
+  - port: prometheus-ceph-mgr
+    interval: 30s
+    path: /metrics
+    scheme: http
+EOF
+Apply and verify the ServiceMonitor:
+oc apply -f storage-metrics-monitor.yaml
+oc get servicemonitor odf-performance-monitor -n openshift-storage
+Deliverable: oc get servicemonitor odf-performance-monitor -n openshift-storage returns the resource with an AGE column populated, confirming it was created successfully.
+
+Subtask 1.3: Create Storage Performance Queries
+Get the Prometheus route:
+oc get route prometheus-k8s -n openshift-monitoring -o jsonpath='{.spec.host}'
+Create a reference file of essential storage performance queries:
+cat > storage-queries.txt << 'EOF'
+# Storage IOPS Monitoring
+rate(ceph_osd_op_r_total[5m]) + rate(ceph_osd_op_w_total[5m])
+
+# Storage Latency Monitoring
+ceph_osd_op_r_latency_sum / ceph_osd_op_r_latency_count
+
+# Storage Throughput Monitoring
+rate(ceph_osd_op_r_bytes[5m]) + rate(ceph_osd_op_w_bytes[5m])
+
+# Storage Utilization
+(ceph_cluster_total_used_bytes / ceph_cluster_total_bytes) * 100
+
+# PVC Usage by Namespace
+sum(kubelet_volume_stats_used_bytes) by (namespace, persistentvolumeclaim)
+
+# Storage Pool Performance
+rate(ceph_pool_rd_bytes[5m]) + rate(ceph_pool_wr_bytes[5m])
+EOF
+Print the access URL for manual verification in a browser:
+echo "Use the queries from storage-queries.txt in the Prometheus web interface"
+echo "Access Prometheus at: https://$(oc get route prometheus-k8s -n openshift-monitoring -o jsonpath='{.spec.host}')"
+Deliverable: storage-queries.txt contains six PromQL queries, and pasting the "IOPS Monitoring" query into the Prometheus web UI returns a graph with at least one data series (values may be flat or zero if no workload is running yet â�� that is expected until Task 2).
+
+Task 2: Visualize Metrics in Grafana and Generate a Storage Workload
+Subtask 2.1: Configure Grafana Data Source and Dashboard
+Get the Grafana route:
+oc get route grafana -n openshift-monitoring -o jsonpath='{.spec.host}'
+Create the Grafana data source definition:
+cat > grafana-datasource.json << 'EOF'
+{
+  "name": "ODF-Prometheus",
+  "type": "prometheus",
+  "url": "https://prometheus-k8s.openshift-monitoring.svc.cluster.local:9091",
+  "access": "proxy",
+  "basicAuth": false,
+  "isDefault": true,
+  "jsonData": {
+    "timeInterval": "30s",
+    "httpMethod": "GET"
+  }
+}
+EOF
+Create a storage performance dashboard definition:
+cat > storage-dashboard.json << 'EOF'
+{
+  "dashboard": {
+    "id": null,
+    "title": "OpenShift Data Foundation Performance",
+    "tags": ["storage", "odf", "performance"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "id": 1,
+        "title": "Storage IOPS",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "sum(rate(ceph_osd_op_r_total[5m]) + rate(ceph_osd_op_w_total[5m]))",
+            "legendFormat": "Total IOPS"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+      },
+      {
+        "id": 2,
+        "title": "Storage Latency",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "avg(ceph_osd_op_r_latency_sum / ceph_osd_op_r_latency_count)",
+            "legendFormat": "Read Latency"
+          },
+          {
+            "expr": "avg(ceph_osd_op_w_latency_sum / ceph_osd_op_w_latency_count)",
+            "legendFormat": "Write Latency"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+      },
+      {
+        "id": 3,
+        "title": "Storage Throughput",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "sum(rate(ceph_osd_op_r_bytes[5m]))",
+            "legendFormat": "Read Throughput"
+          },
+          {
+            "expr": "sum(rate(ceph_osd_op_w_bytes[5m]))",
+            "legendFormat": "Write Throughput"
+          }
+        ],
+        "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 }
+      }
+    ],
+    "time": { "from": "now-1h", "to": "now" },
+    "refresh": "30s"
+  }
+}
+EOF
+Import the dashboard using a script:
+cat > import-dashboard.sh << 'EOF'
+#!/bin/bash
+GRAFANA_URL="https://$(oc get route grafana -n openshift-monitoring -o jsonpath='{.spec.host}')"
+GRAFANA_TOKEN=$(oc create token grafana -n openshift-monitoring 2>/dev/null || oc serviceaccounts get-token grafana -n openshift-monitoring)
+
+curl -sk -X POST \
+  -H "Authorization: Bearer $GRAFANA_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @storage-dashboard.json \
+  "$GRAFANA_URL/api/dashboards/db"
+EOF
+chmod +x import-dashboard.sh
+./import-dashboard.sh
+Deliverable: The curl command returns a JSON response containing "status":"success". If your Grafana instance uses a different authentication method, log in to the Grafana web UI directly and import storage-dashboard.json via Dashboards > Import, pasting the JSON content.
+
+Subtask 2.2: Generate a Storage Workload with fio
+To produce real metrics for the dashboard and later performance comparisons, run an fio workload against a PVC. The ljishen/fio image is not guaranteed to be available in restricted or air-gapped clusters, so this lab uses the official quay.io/openshift/origin-tests alternative is avoided in favor of a minimal, universally pullable image: image-registry.openshift-image-registry.svc:5000/openshift/tools, which includes standard Linux utilities but not fio by default. Instead, use the actively maintained and public quay.io/ceph/fio image, which is built specifically for Ceph performance testing and does not require authentication.
+
+Create the baseline IOPS test workload:
+cat > baseline-iops-workload.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: baseline-iops-pvc
+  namespace: default
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: ocs-storagecluster-ceph-rbd
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: baseline-iops-test
+  namespace: default
+spec:
+  containers:
+  - name: fio-container
+    image: quay.io/ceph/fio
+    command: ["/bin/sh"]
+    args: ["-c", "fio --name=baseline-iops --rw=randread --bs=4k --numjobs=4 --iodepth=32 --runtime=120 --time_based --filename=/data/testfile --size=1G --direct=1 --group_reporting"]
+    volumeMounts:
+    - name: test-storage
+      mountPath: /data
+  volumes:
+  - name: test-storage
+    persistentVolumeClaim:
+      claimName: baseline-iops-pvc
+  restartPolicy: Never
+EOF
+oc apply -f baseline-iops-workload.yaml
+Verify the pod pulls the image and starts successfully:
+oc get pods -n default -w
+Press Ctrl+C once the pod shows Running or Completed. If the pod is stuck in ImagePullBackOff, verify cluster egress to quay.io with oc debug node/<nodename> and curl -I https://quay.io. As a fallback in fully disconnected clusters, build and push a minimal fio image to your internal registry using the Dockerfile below and substitute that image reference in the workload YAML:
+
+FROM registry.access.redhat.com/ubi9/ubi-minimal
+RUN microdnf install -y fio && microdnf clean all
+ENTRYPOINT ["/bin/sh"]
+Check the workload logs to confirm fio ran:
+oc logs baseline-iops-test -n default
+Deliverable: oc logs baseline-iops-test -n default shows fio summary output including read: IOPS=... and lat (usec) statistics. This confirms the storage class and pod can successfully perform I/O against Ceph RBD.
+
+Task 3: Analyze Performance, Apply Tuning, and Validate Improvements
+Subtask 3.1: Capture Baseline Performance Metrics
+Always reload the environment file at the start of a task section, since the shell session may have restarted since Task 1.
+
+source lab-env.sh
+echo "Using CEPH_MGR_POD=$CEPH_MGR_POD"
+Create a performance snapshot script:
+cat > snapshot-performance.sh << 'EOF'
+#!/bin/bash
+source lab-env.sh
+
+OUTFILE="$1"
+if [ -z "$OUTFILE" ]; then
+  echo "Usage: $0 <output-file>"
+  exit 1
+fi
+
+{
+  echo "=== Snapshot taken at $(date) ==="
+  echo
+  echo "--- ceph osd perf ---"
+  oc exec -n openshift-storage "$CEPH_MGR_POD" -- ceph osd perf
+  echo
+  echo "--- ceph status ---"
+  oc exec -n openshift-storage "$CEPH_MGR_POD" -- ceph status
+  echo
+  echo "--- ceph -s json (read/write bytes per sec) ---"
+  oc exec -n openshift-storage "$CEPH_MGR_POD" -- ceph status -f json | \
+    jq '{read_bytes_sec: .pgmap.read_bytes_sec, write_bytes_sec: .pgmap.write_bytes_sec, read_op_per_sec: .pgmap.read_op_per_sec, write_op_per_sec: .pgmap.write_op_per_sec}'
+} > "$OUTFILE"
+
+echo "Snapshot written to $OUTFILE"
+EOF
+chmod +x snapshot-performance.sh
+./snapshot-performance.sh baseline-snapshot.txt
+Deliverable: baseline-snapshot.txt exists and contains three sections (ceph osd perf, ceph status, and a JSON block with read_bytes_sec/write_bytes_sec fields), captured while the baseline-iops-test pod is running or has just completed.
+
+Review the snapshot for warning signs:
+cat baseline-snapshot.txt
+Look specifically for HEALTH_WARN, slow ops, or near-zero throughput values, which indicate a bottleneck worth tuning.
+
+Subtask 3.2: Apply Ceph and Storage Class Performance Tuning
+Apply Ceph OSD/client performance tuning via ConfigMap:
+cat > ceph-performance-config.yaml << 'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rook-config-override
+  namespace: openshift-storage
+data:
+  config: |
+    [global]
+    osd_op_queue = wpq
+    osd_op_queue_cut_off = high
+    osd_max_backfills = 1
+    osd_recovery_max_active = 1
+    osd_recovery_op_priority = 1
+
+    [osd]
+    osd_memory_target = 4294967296
+    osd_op_num_threads_per_shard = 2
+    osd_op_num_shards = 8
+
+    [client]
+    rbd_cache = true
+    rbd_cache_size = 268435456
+    rbd_cache_max_dirty = 134217728
+    rbd_cache_target_dirty = 67108864
+    rbd_cache_writethrough_until_flush = false
+EOF
+oc apply -f ceph-performance-config.yaml
+Restart Ceph daemons so the configuration takes effect, then reload the environment file since the mgr pod name will change:
+oc delete pods -n openshift-storage -l app=rook-ceph-osd
+oc delete pods -n openshift-storage -l app=rook-ceph-mgr
+
+echo "Waiting for a new ceph-mgr pod to become ready..."
+oc wait --for=condition=Ready pod -l app=rook-ceph-mgr -n openshift-storage --timeout=180s
+
+source lab-env.sh
+echo "Refreshed CEPH_MGR_POD=$CEPH_MGR_POD"
+Create an optimized high-IOPS storage class:
+cat > high-iops-storageclass.yaml << 'EOF'
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ocs-storagecluster-ceph-rbd-high-iops
+provisioner: openshift-storage.rbd.csi.ceph.com
+parameters:
+  clusterID: openshift-storage
+  pool: ocs-storagecluster-cephblockpool
+  imageFeatures: layering
+  csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/provisioner-secret-namespace: openshift-storage
+  csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/controller-expand-secret-namespace: openshift-storage
+  csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
+  csi.storage.k8s.io/node-stage-secret-namespace: openshift-storage
+  csi.storage.k8s.io/fstype: ext4
+  mapOptions: "rw,noatime,nodiratime"
+  mountOptions: "rw,noatime,nodiratime,discard"
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+EOF
+oc apply -f high-iops-storageclass.yaml
+oc get storageclass ocs-storagecluster-ceph-rbd-high-iops
+Deliverable: oc get configmap rook-config-override -n openshift-storage exists, all ceph-mgr and ceph-osd pods return to Running state within 3 minutes, and oc get storageclass ocs-storagecluster-ceph-rbd-high-iops shows the new storage class.
+
+Subtask 3.3: Run the Optimized Workload and Compare Results
+Run the same fio job against the new optimized storage class:
+cat > optimized-iops-workload.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: optimized-iops-pvc
+  namespace: default
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: ocs-storagecluster-ceph-rbd-high-iops
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: optimized-iops-test
+  namespace: default
+spec:
+  containers:
+  - name: fio-container
+    image: quay.io/ceph/fio
+    command: ["/bin/sh"]
+    args: ["-c", "fio --name=optimized-iops --rw=randread --bs=4k --numjobs=4 --iodepth=32 --runtime=120 --time_based --filename=/data/testfile --size=1G --direct=1 --group_reporting"]
+    volumeMounts:
+    - name: test-storage
+      mountPath: /data
+    resources:
+      requests:
+        memory: "1Gi"
+        cpu: "500m"
+      limits:
+        memory: "2Gi"
+        cpu: "1000m"
+  volumes:
+  - name: test-storage
+    persistentVolumeClaim:
+      claimName: optimized-iops-pvc
+  restartPolicy: Never
+EOF
+oc apply -f optimized-iops-workload.yaml
+oc wait --for=condition=Ready pod/optimized-iops-test -n default --timeout=120s || true
+Capture a snapshot while the optimized workload runs, correctly quoting the variable:
+source lab-env.sh
+./snapshot-performance.sh optimized-snapshot.txt
+oc logs optimized-iops-test -n default > optimized-fio-output.txt
+cat optimized-fio-output.txt
+Create a comparison script that correctly expands $CEPH_MGR_POD by using a double-quoted heredoc delimiter (no quotes around EOF) so the variable is substituted when the script is generated, and additionally re-sources the environment at runtime for safety:
+cat > compare-performance.sh << EOF
+#!/bin/bash
+source lab-env.sh
+
+echo "=== Performance Comparison Report ==="
+echo
+
+echo "--- Baseline fio output ---"
+if [ -f "baseline-iops-test.log" ]; then
+  cat baseline-iops-test.log
+fi
+
+echo
+echo "--- Baseline snapshot (ceph status excerpt) ---"
+grep -A4 "read_bytes_sec" baseline-snapshot.txt
+
+echo
+echo "--- Optimized snapshot (ceph status excerpt) ---"
+grep -A4 "read_bytes_sec" optimized-snapshot.txt
+
+echo
+echo "=== Live Ceph Cluster Status ==="
+oc exec -n openshift-storage "\$CEPH_MGR_POD" -- ceph status
+EOF
+chmod +x compare-performance.sh
+Note the escaping used above: because the heredoc delimiter EOF is unquoted, the shell expands $CEPH_MGR_POD at file-creation time in most lines, while \$CEPH_MGR_POD is deliberately escaped so the literal variable reference is written into the script and re-evaluated correctly at execution time via the source lab-env.sh line inside the script. This guarantees the script works correctly even if run in a new terminal.
+
+Save the baseline fio log for the comparison script, then run the comparison:
+oc logs baseline-iops-test -n default > baseline-iops-test.log
+./compare-performance.sh > performance-comparison-report.txt
+cat performance-comparison-report.txt
+Deliverable: performance-comparison-report.txt contains real fio IOPS numbers from both the baseline and optimized runs, plus a live ceph status block at the end with HEALTH_OK or HEALTH_WARN (not an error about a missing pod or literal $CEPH_MGR_POD string). Compare the IOPS= and lat (usec) values between the two logs to confirm whether tuning improved, degraded, or had no measurable effect on this workload.
+
+Subtask 3.4: Generate a Final Performance Report
+Generate a complete, closed report script:
+cat > generate-performance-report.sh << EOF
+#!/bin/bash
+source lab-env.sh
+
+REPORT_FILE="storage-performance-report-\$(date +%Y%m%d-%H%M%S).txt"
+
+cat > "\$REPORT_FILE" << 'REPORT_EOF'
+# OpenShift Data Foundation Performance Tuning Report
+
+## Executive Summary
+This report documents the storage performance monitoring and tuning activities
+performed on the OpenShift Data Foundation cluster in Lab 19.
+
+## Optimizations Applied
+
+### 1. Ceph Configuration Tuning
+- Adjusted OSD operation queue settings (wpq, high cutoff)
+- Reduced backfill/recovery concurrency to limit contention during rebalance
+- Set explicit OSD memory targets and op-thread sharding
+- Enabled and sized RBD client-side caching
+
+### 2. Storage Class Optimization
+- Created a high-IOPS storage class with noatime/nodiratime mount options
+- Used ext4 with discard support for faster block reclamation
+
+REPORT_EOF
+
+echo "## Baseline fio Results" >> "\$REPORT_FILE"
+echo '```' >> "\$REPORT_FILE"
+cat baseline-iops-test.log >> "\$REPORT_FILE" 2>/dev/null
+echo '```' >> "\$REPORT_FILE"
+
+echo "" >> "\$REPORT_FILE"
+echo "## Optimized fio Results" >> "\$REPORT_FILE"
+echo '```' >> "\$REPORT_FILE"
+cat optimized-fio-output.txt >> "\$REPORT_FILE" 2>/dev/null
+echo '```' >> "\$REPORT_FILE"
+
+echo "" >> "\$REPORT_FILE"
+echo "## Detailed Comparison" >> "\$REPORT_FILE"
+echo '```' >> "\$REPORT_FILE"
+cat performance-comparison-report.txt >> "\$REPORT_FILE" 2>/dev/null
+echo '```' >> "\$REPORT_FILE"
+
+cat >> "\$REPORT_FILE" << 'REPORT_EOF'
+
+## Final Cluster Health Check
+REPORT_EOF
+
+echo '```' >> "\$REPORT_FILE"
+oc exec -n openshift-storage "\$CEPH_MGR_POD" -- ceph status >> "\$REPORT_FILE"
+echo '```' >> "\$REPORT_FILE"
+
+cat >> "\$REPORT_FILE" << 'REPORT_EOF'
+
+## Recommendations
+- Re-run this test suite after any Ceph version upgrade to confirm tuning still applies.
+- Track IOPS and latency trends over time in Grafana rather than relying on single snapshots.
+- Validate tuning changes against real application workloads, not only synthetic fio tests.
+REPORT_EOF
+
+echo "Report saved to $REPORT_FILE"
+EOF
+chmod +x generate-performance-report.sh
+./generate-performance-report.sh
+Review the finished report:
+ls -la storage-performance-report-*.txt
+cat storage-performance-report-*.txt
+Deliverable: A file named storage-performance-report-<timestamp>.txt exists and contains four populated sections in order: baseline fio results, optimized fio results, detailed comparison, and a final live cluster health check showing HEALTH_OK or HEALTH_WARN with an explicit reason.
+
+Expected Outcomes
+A working ServiceMonitor and Grafana dashboard displaying live Ceph IOPS, latency, and throughput metrics
+A baseline and an optimized fio run against Ceph RBD storage, each producing real IOPS and latency numbers you can directly compare
+A generated, timestamped performance report file that documents the tuning changes applied and their measured effect on storage performance
+Troubleshooting
+If oc exec commands against the ceph-mgr pod intermittently fail with "pod not found," check whether the pod was rescheduled or restarted since you last ran source lab-env.sh. What does comparing the pod name in the error message against the current output of oc get pods -n openshift-storage -l app=rook-ceph-mgr tell you about when and why the variable went stale?
+If fio reports dramatically lower IOPS after applying the "optimized" storage class than in the baseline run, what other cluster activity (such as scrubbing, backfill, or a concurrent workload) could be competing for OSD resources at the same time, and how would you use ceph status and ceph osd pool stats to confirm or rule this out before concluding the tuning was ineffective?
+Conclusion
+In this lab, you configured Prometheus and Grafana to monitor real Ceph storage metrics from an OpenShift Data Foundation cluster, generated reproducible fio-based storage workloads against Ceph RBD volumes, and applied a concrete set of Ceph, storage class, and client-cache tuning changes. You then validated those changes by running an identical fio job against both the original and the newly tuned storage class, capturing before-and-after snapshots, and assembling the results into a single timestamped performance report. Along the way you practiced core storage performance management skills that carry directly into production: correlating PromQL metrics with raw ceph status output, safely re-deriving cluster-state variables like the active mgr pod after restarts, and writing shell scripts that substitute variables correctly inside heredocs. For ongoing production use, the same workflow should be scheduled periodically, results tracked over time in Grafana rather than one-off text files, and any tuning change validated against representative application workloads, not just synthetic benchmarks, before being rolled out cluster-wide.
